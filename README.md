@@ -18,7 +18,7 @@ changes how long Ollama keeps one in memory; the apps' own checks do that and le
 ## Build and run
 
 ```bash
-scripts/build-app.sh             # builds build/Local AI Manager.app
+scripts/build-app.sh             # builds the app in ~/Library/Caches/LocalAIManager-build/app
 scripts/build-app.sh release --install   # also copies it to /Applications
 ```
 
