@@ -34,6 +34,9 @@ final class Manager: ObservableObject {
     @Published private(set) var job: Job?
     @Published private(set) var runningAppId: String?
     @Published var message: String?
+    /// Usage recording that's on, per app id, with the number of requests recorded so far.
+    @Published private(set) var recordings: [String: (capture: Capture, count: Int)] = [:]
+    @Published private(set) var usageSummaries: [UsageSummary] = []
 
     private var runner: CheckRunner?
     private var cancelRequested = false
@@ -74,6 +77,7 @@ final class Manager: ObservableObject {
         apps = registry.apps
         registryError = error
         history = History.load()
+        refreshUsage()
         do {
             let version = try await Ollama.version()
             let tags = try await Ollama.tags()
@@ -102,7 +106,7 @@ final class Manager: ObservableObject {
                 if let m = e.model { known[m] = nil }
             case .ollamaChanged:
                 ollama = e.to
-            case .updateFailed, .test, .modelChosen:
+            case .updateFailed, .test, .modelChosen, .usageRecording:
                 break
             }
         }
@@ -137,6 +141,63 @@ final class Manager: ObservableObject {
         guard !events.isEmpty else { return }
         events.forEach(History.append)
         history = History.load()
+    }
+
+    // MARK: Usage recording
+
+    /// Ends recordings whose time is up (summarizing them), and counts what the others have recorded so far.
+    private func refreshUsage() {
+        var now: [String: (capture: Capture, count: Int)] = [:]
+        for app in apps {
+            let capture = Usage.capture(of: app.id)
+            let hasLines = FileManager.default.fileExists(atPath: Usage.linesFile(app.id).path)
+            if let capture, capture.until > Date() {
+                now[app.id] = (capture, Usage.lineCount(of: app.id))
+            } else if capture != nil || hasLines {
+                finishRecording(app, capture: capture)
+            }
+        }
+        recordings = now
+        usageSummaries = Usage.summaries()
+    }
+
+    func startRecording(_ app: RegisteredApp, days: Int) {
+        do {
+            try Usage.start(app.id, days: days)
+            History.append(HistoryEvent(kind: .usageRecording, by: "manager", app: app.id, appName: app.name,
+                                        summary: "Started recording usage for \(days) days."))
+            history = History.load()
+            refreshUsage()
+        } catch {
+            message = "Couldn't start recording for \(app.name): \(error.localizedDescription)"
+        }
+    }
+
+    /// Stops now, or when its time is up: keeps a summary per model and deletes the recorded lines.
+    func finishRecording(_ app: RegisteredApp, capture: Capture? = nil) {
+        let c = capture ?? Usage.capture(of: app.id)
+        do {
+            let made = try Usage.finish(app.id, appName: app.name, started: c?.started, ended: c?.until ?? Date())
+            let n = made.reduce(0) { $0 + $1.requests }
+            History.append(HistoryEvent(kind: .usageRecording, by: "manager", app: app.id, appName: app.name,
+                                        summary: "Finished recording usage: \(n) request\(n == 1 ? "" : "s")"
+                                            + (made.isEmpty ? "." : " (summary kept, details deleted).")))
+            history = History.load()
+        } catch {
+            message = "Couldn't finish recording for \(app.name): \(error.localizedDescription)"
+        }
+        recordings[app.id] = nil
+        usageSummaries = Usage.summaries()
+    }
+
+    func deleteUsage(of app: RegisteredApp) {
+        do { try Usage.deleteSummaries(of: app.id) } catch { message = "Couldn't delete: \(error.localizedDescription)" }
+        usageSummaries = Usage.summaries()
+    }
+
+    func latestUsage(of app: RegisteredApp) -> [UsageSummary] {
+        guard let last = usageSummaries.last(where: { $0.app == app.id }) else { return [] }
+        return usageSummaries.filter { $0.app == app.id && $0.firstDay == last.firstDay && $0.lastDay == last.lastDay }
     }
 
     // MARK: Derived

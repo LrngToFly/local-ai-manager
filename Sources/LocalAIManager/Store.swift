@@ -83,6 +83,7 @@ struct HistoryEvent: Codable, Identifiable, Equatable {
         case updateFailed
         case test             // an app's AI check ran (trial: with another model, to try it)
         case modelChosen      // an app was switched to another model in the manager
+        case usageRecording   // recording an app's usage started or ended (summary says which)
     }
 
     var id = UUID()

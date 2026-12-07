@@ -93,6 +93,8 @@ struct HistoryRow: View {
         case .backupRemoved: return "Backup \(m) removed\(who)"
         case .rolledBack: return "\(m) went back: \(event.from ?? "?") → \(event.to ?? "?")"
         case .updateFailed: return "Update of \(event.model ?? "Ollama") didn't finish"
+        case .usageRecording:
+            return "\(event.appName ?? event.app ?? "?"): " + (event.summary ?? "usage recording")
         case .modelChosen:
             return "\(event.appName ?? event.app ?? "?") switched to \(event.to ?? "?")" + (event.from.map { " (was \($0))" } ?? "")
         case .test:
@@ -114,6 +116,8 @@ struct HistoryRow: View {
             var text = parts.isEmpty ? "" : "Tested with " + parts.joined(separator: ", ")
             if let s = event.summary { text += (text.isEmpty ? "" : "\n") + s }
             return text.isEmpty ? nil : text
+        case .usageRecording:
+            return nil
         default:
             return event.summary
         }
@@ -129,6 +133,7 @@ struct HistoryRow: View {
         case .rolledBack: Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(.orange)
         case .updateFailed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
         case .modelChosen: Image(systemName: "arrow.triangle.swap").foregroundStyle(.blue)
+        case .usageRecording: Image(systemName: "chart.bar.doc.horizontal").foregroundStyle(.purple)
         }
     }
 }

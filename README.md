@@ -11,6 +11,10 @@ A small Mac app (window and menu bar icon) for the local AI models on this Mac a
 - **Choosing an app's model**: each app's model menu can **try** another installed model (runs the app's
   check with `LOCAL_AI_MODEL` set, changes nothing) or **switch** the app to it (writes `model` in the app's
   entry in `apps.json`). Apps read their model from there before their work, so neither needs a rebuild.
+- **Usage recording** (off unless you turn it on): each app's chart menu records how it uses its model for
+  1–30 days, as numbers only (tokens in and out, speed, whether the model had to load, the day). When the
+  time is up, even if the manager wasn't open, the lines become one summary per model and are deleted. The
+  summary shows typical and largest input against the context size, speed, and how often the model loaded.
 - **History**: every model and Ollama version seen, including changes made outside the app (an `ollama pull`
   in Terminal is noticed and logged), and every test run with the versions it ran against and its full output.
 - Checks ollama.com and Homebrew for updates every 6 hours and sends one notification per new version.
@@ -34,6 +38,7 @@ In `~/Library/Application Support/Local AI Manager/`:
 | `apps.json` | The registry. One entry per app: `id`, `name`, `folder`, `models`, `model` (the chosen one, optional), `check`, `background`, `notes`. |
 | `history.jsonl` | The log, one event per line. |
 | `test-output/` | Full output of every check and Ollama upgrade. |
+| `usage/` | Usage recording, readable by you only: `<app>.capture.json` (on until a date), `<app>.jsonl` (one line of numbers per request while on), `summaries.json` (what's kept). |
 
 An app picks its model in this order: the `LOCAL_AI_MODEL` environment variable, then `model` in its
 entry here, then its own default. It never writes `apps.json`.

@@ -259,6 +259,7 @@ struct AppRow: View {
     @EnvironmentObject var manager: Manager
     let app: RegisteredApp
     @State private var switchTo: String?
+    @State private var recordDays: Int?
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -274,6 +275,7 @@ struct AppRow: View {
                 }
                 statusText.font(.callout)
                 ForEach(manager.trials(of: app)) { trialRow($0) }
+                usageSection
                 if !app.folderExists {
                     Text("Folder not found: \(app.folder). Is its drive connected?").font(.caption).foregroundStyle(.orange)
                 }
@@ -282,6 +284,7 @@ struct AppRow: View {
             if case .done(let e, _) = manager.status(of: app), let file = e.outputFile {
                 Button("Output") { NSWorkspace.shared.open(URL(fileURLWithPath: file)) }
             }
+            usageMenu
             modelMenu
             Button("Test") { manager.test([app], title: "Checking \(app.name)") }
                 .disabled(manager.job != nil || app.check == nil)
@@ -306,6 +309,87 @@ struct AppRow: View {
             \(app.name) reads its model from the manager: \(app.background == true ? "its next batch of work" : "its next request") \
             uses \(switchTo ?? ""). An app that hasn't been changed to read it keeps \(app.currentModel ?? "its own model") \
             until it is. Using two different models at once can mean two in memory, or loading one after the other.
+            """)
+        }
+    }
+
+    // MARK: Usage recording
+
+    @ViewBuilder private var usageSection: some View {
+        if let r = manager.recordings[app.id] {
+            HStack(spacing: 6) {
+                Image(systemName: "record.circle").foregroundStyle(.purple)
+                Text("Recording usage until \(r.capture.until.formatted(date: .abbreviated, time: .shortened)) · "
+                     + "\(r.count) request\(r.count == 1 ? "" : "s") so far")
+                Button("Stop Now") { manager.finishRecording(app) }.controlSize(.mini)
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        ForEach(manager.latestUsage(of: app)) { u in
+            VStack(alignment: .leading, spacing: 1) {
+                Text(usageHeadline(u)).font(.caption.weight(.medium))
+                Text(usageDetail(u)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                if let share = u.largestShareOfContext, share > 0.9 {
+                    Text("The largest request used \(Int(share * 100))% of the context size: longer inputs would be cut short.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    private func usageHeadline(_ u: UsageSummary) -> String {
+        let perDay = Double(u.requests) / Double(max(u.days, 1))
+        return "Usage \(u.firstDay) to \(u.lastDay) (\(u.days) day\(u.days == 1 ? "" : "s")) with \(u.model): "
+            + "\(u.requests) request\(u.requests == 1 ? "" : "s")"
+            + (u.days > 1 ? String(format: ", about %.0f a day", perDay) : "")
+    }
+
+    private func usageDetail(_ u: UsageSummary) -> String {
+        var parts = ["Input typically \(tokens(u.promptMedian)) tokens, 9 in 10 under \(tokens(u.promptP90)), largest \(tokens(u.promptMax))"
+                     + (u.contextSize.map { " of a \(tokens($0)) context" } ?? "")
+                     + "; answers up to \(tokens(u.outputMax))."]
+        var speed: [String] = []
+        if let t = u.tokensPerSecondMedian { speed.append(String(format: "%.1f tokens a second", t)) }
+        if let s = u.secondsMedian { speed.append("typically \(formatDuration(s)) a request") }
+        if !speed.isEmpty { parts.append(speed.joined(separator: ", ").capitalizedFirst + ".") }
+        let pct = u.requests > 0 ? Int((Double(u.coldLoads) / Double(u.requests) * 100).rounded()) : 0
+        parts.append("Had to load the model first for \(u.coldLoads) (\(pct)%)"
+                     + (u.loadSecondsMedian.map { ", about \(formatDuration($0)) each" } ?? "") + ".")
+        return parts.joined(separator: " ")
+    }
+
+    private func tokens(_ n: Int) -> String {
+        n >= 1000 ? String(format: "%.1fk", Double(n) / 1000).replacingOccurrences(of: ".0k", with: "k") : "\(n)"
+    }
+
+    private var usageMenu: some View {
+        Menu {
+            if manager.recordings[app.id] != nil {
+                Button("Stop Recording Now") { manager.finishRecording(app) }
+            } else {
+                Section("Record usage for") {
+                    ForEach([1, 7, 14, 30], id: \.self) { d in Button("\(d) day\(d == 1 ? "" : "s")…") { recordDays = d } }
+                }
+            }
+            if !manager.latestUsage(of: app).isEmpty {
+                Button("Delete Usage Summaries", role: .destructive) { manager.deleteUsage(of: app) }
+            }
+        } label: {
+            Image(systemName: manager.recordings[app.id] != nil ? "chart.bar.fill" : "chart.bar")
+        }
+        .fixedSize()
+        .help("Record how \(app.name) uses its model, as numbers only, for a few days")
+        .confirmationDialog("Record \(app.name)'s usage for \(recordDays ?? 0) days?", isPresented: Binding(
+            get: { recordDays != nil }, set: { if !$0 { recordDays = nil } })) {
+            Button("Start Recording") { if let d = recordDays { manager.startRecording(app, days: d) } }
+            Button("Cancel", role: .cancel) { recordDays = nil }
+        } message: {
+            Text("""
+            Each AI request adds one line of numbers: the model, tokens in and out, how long it took, whether the \
+            model had to load, and the date (to the day). No prompts, answers, file names or titles. \
+            Recording stops by itself after \(recordDays ?? 0) days, even if this app isn't open; then the lines \
+            become one summary and are deleted. Only your user account can read them. \
+            Apps record only after they've been changed to support it.
             """)
         }
     }
