@@ -24,7 +24,7 @@ enum Paths {
 
 /// One app that uses a local model. Apps register by adding an entry to apps.json.
 struct RegisteredApp: Codable, Identifiable, Equatable {
-    /// Short, stable id, e.g. "the-broadsheet".
+    /// Short, stable id, e.g. "my-app".
     var id: String
     var name: String
     /// The app's project folder; the check runs here.
