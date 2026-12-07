@@ -258,6 +258,7 @@ struct ModelCard: View {
 struct AppRow: View {
     @EnvironmentObject var manager: Manager
     let app: RegisteredApp
+    @State private var switchTo: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -272,6 +273,7 @@ struct AppRow: View {
                     }
                 }
                 statusText.font(.callout)
+                ForEach(manager.trials(of: app)) { trialRow($0) }
                 if !app.folderExists {
                     Text("Folder not found: \(app.folder). Is its drive connected?").font(.caption).foregroundStyle(.orange)
                 }
@@ -280,11 +282,84 @@ struct AppRow: View {
             if case .done(let e, _) = manager.status(of: app), let file = e.outputFile {
                 Button("Output") { NSWorkspace.shared.open(URL(fileURLWithPath: file)) }
             }
+            modelMenu
             Button("Test") { manager.test([app], title: "Checking \(app.name)") }
                 .disabled(manager.job != nil || app.check == nil)
                 .help(app.check ?? "No check command registered")
         }
         .padding(10)
+        .confirmationDialog("Switch \(app.name) to \(switchTo ?? "")?", isPresented: Binding(
+            get: { switchTo != nil }, set: { if !$0 { switchTo = nil } })) {
+            if let m = switchTo {
+                if app.check != nil {
+                    Button("Switch and Test") {
+                        if manager.useModel(m, for: app), let updated = manager.apps.first(where: { $0.id == app.id }) {
+                            manager.test([updated], title: "Checking \(app.name) with \(m)")
+                        }
+                    }
+                }
+                Button("Switch") { manager.useModel(m, for: app) }
+            }
+            Button("Cancel", role: .cancel) { switchTo = nil }
+        } message: {
+            Text("""
+            \(app.name) reads its model from the manager: \(app.background == true ? "its next batch of work" : "its next request") \
+            uses \(switchTo ?? ""). An app that hasn't been changed to read it keeps \(app.currentModel ?? "its own model") \
+            until it is. Using two different models at once can mean two in memory, or loading one after the other.
+            """)
+        }
+    }
+
+    private var otherModels: [String] {
+        manager.mainModels.map(\.name).filter { $0 != app.currentModel }
+    }
+
+    /// Try the app's check with another installed model, or switch the app to it.
+    private var modelMenu: some View {
+        Menu {
+            Section("Uses \(app.currentModel ?? "no model")") {}
+            if otherModels.isEmpty {
+                Text("No other model is installed")
+            } else {
+                Section("Try with (runs its check, changes nothing)") {
+                    ForEach(otherModels, id: \.self) { m in
+                        Button(m) { manager.tryModel(m, for: app) }.disabled(app.check == nil)
+                    }
+                }
+                Section("Switch to") {
+                    ForEach(otherModels, id: \.self) { m in Button("\(m)…") { switchTo = m } }
+                }
+            }
+        } label: {
+            Text(app.currentModel ?? "Model")
+        }
+        .fixedSize()
+        .disabled(manager.job != nil)
+        .help("The model \(app.name) uses. Try another one with its check, or switch to it.")
+    }
+
+    private func trialRow(_ t: HistoryEvent) -> some View {
+        HStack(spacing: 6) {
+            resultIcon(t.result).font(.caption)
+            Text("Tried \(t.model ?? "?") \(t.at.formatted(date: .abbreviated, time: .shortened)): "
+                 + resultWord(t.result).lowercased() + (t.seconds.map { " in \(formatDuration($0))" } ?? "")
+                 + speedVersusCurrent(t))
+                .font(.caption).foregroundStyle(.secondary)
+            if let f = t.outputFile {
+                Button("Output") { NSWorkspace.shared.open(URL(fileURLWithPath: f)) }.controlSize(.mini)
+            }
+            if let m = t.model, ["passed", "warnings"].contains(t.result ?? "") {
+                Button("Switch…") { switchTo = m }.controlSize(.mini).disabled(manager.job != nil)
+            }
+        }
+    }
+
+    private func speedVersusCurrent(_ t: HistoryEvent) -> String {
+        guard let s = t.seconds, case .done(let e, _) = manager.status(of: app), let c = e.seconds, c > 0, s > 0 else { return "" }
+        let ratio = s / c
+        if ratio > 1.25 { return String(format: " (%.1f× slower than %@)", ratio, e.model ?? "now") }
+        if ratio < 0.8 { return String(format: " (%.1f× faster than %@)", 1 / ratio, e.model ?? "now") }
+        return ""
     }
 
     @ViewBuilder private var statusIcon: some View {

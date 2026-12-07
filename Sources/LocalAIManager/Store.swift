@@ -31,12 +31,18 @@ struct RegisteredApp: Codable, Identifiable, Equatable {
     var folder: String
     /// Model names exactly as `ollama list` shows them.
     var models: [String]
+    /// The model chosen for this app in the manager. Apps read it before their work (the rules are in
+    /// ~/.claude/CLAUDE.md); nil means the app uses its own default, the first of `models`.
+    var model: String?
     /// Shell command for the app's live AI check, run in `folder` by a login shell.
     /// Exit code 0 means it passed.
     var check: String?
     /// Whether the app uses the model in the background on its own.
     var background: Bool?
     var notes: String?
+
+    /// The model the app uses now.
+    var currentModel: String? { model ?? models.first }
 
     var folderURL: URL { URL(fileURLWithPath: (folder as NSString).expandingTildeInPath) }
     var folderExists: Bool { FileManager.default.fileExists(atPath: folderURL.path) }
@@ -75,7 +81,8 @@ struct HistoryEvent: Codable, Identifiable, Equatable {
         case backupRemoved
         case rolledBack
         case updateFailed
-        case test             // an app's AI check ran
+        case test             // an app's AI check ran (trial: with another model, to try it)
+        case modelChosen      // an app was switched to another model in the manager
     }
 
     var id = UUID()
@@ -97,6 +104,8 @@ struct HistoryEvent: Codable, Identifiable, Equatable {
     var ollama: String?
     var summary: String?
     var outputFile: String?
+    /// A test of a model the app doesn't use yet. Doesn't count as the app's test status.
+    var trial: Bool?
 }
 
 enum History {

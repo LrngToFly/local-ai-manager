@@ -24,7 +24,7 @@ final class CheckRunner: @unchecked Sendable {
     }
 
     /// `onOutput` gets the output so far, at most a few times a second.
-    func run(_ command: String, in folder: URL, outputFile: URL,
+    func run(_ command: String, in folder: URL, outputFile: URL, environment: [String: String] = [:],
              onOutput: @escaping @Sendable (String) -> Void) async -> Outcome {
         let p = Process()
         // A login shell, so Homebrew's node, pnpm and python are on the PATH as in Terminal.
@@ -34,6 +34,7 @@ final class CheckRunner: @unchecked Sendable {
         var env = ProcessInfo.processInfo.environment
         env["NO_COLOR"] = "1"
         env["FORCE_COLOR"] = "0"
+        env.merge(environment) { $1 }
         p.environment = env
         p.qualityOfService = .utility
         let pipe = Pipe()

@@ -102,7 +102,7 @@ final class Manager: ObservableObject {
                 if let m = e.model { known[m] = nil }
             case .ollamaChanged:
                 ollama = e.to
-            case .updateFailed, .test:
+            case .updateFailed, .test, .modelChosen:
                 break
             }
         }
@@ -182,22 +182,38 @@ final class Manager: ObservableObject {
     }
 
     func lastTest(of app: RegisteredApp) -> HistoryEvent? {
-        history.last { $0.kind == .test && $0.app == app.id && ["passed", "warnings", "failed"].contains($0.result ?? "") }
+        history.last { $0.kind == .test && $0.trial != true && $0.app == app.id && ["passed", "warnings", "failed"].contains($0.result ?? "") }
     }
 
     func previousTest(of app: RegisteredApp, before event: HistoryEvent) -> HistoryEvent? {
-        history.last { $0.kind == .test && $0.app == app.id && $0.at < event.at &&
+        history.last { $0.kind == .test && $0.trial != true && $0.app == app.id && $0.at < event.at && ($0.model == nil || $0.model == event.model) &&
             ["passed", "warnings"].contains($0.result ?? "") }
     }
 
     private func staleReason(_ app: RegisteredApp, _ test: HistoryEvent) -> String? {
         var reasons: [String] = []
+        if let tested = test.model, let now = app.currentModel, tested != now {
+            return "it now uses \(now), and this test was with \(tested)"
+        }
         for name in app.models {
             guard let m = models.first(where: { $0.name == name }) else { continue }
             if let tested = test.digests?[name], tested != m.shortDigest { reasons.append("\(name) changed") }
         }
         if let v = ollamaVersion, let tested = test.ollama, tested != v { reasons.append("Ollama was updated") }
         return reasons.isEmpty ? nil : reasons.joined(separator: " and ") + " since this test"
+    }
+
+    /// The latest trial of each other installed model, newest first.
+    func trials(of app: RegisteredApp) -> [HistoryEvent] {
+        var seen = Set<String>()
+        var out: [HistoryEvent] = []
+        for e in history.reversed() where e.kind == .test && e.trial == true && e.app == app.id {
+            guard let m = e.model, m != app.currentModel, !seen.contains(m),
+                  models.contains(where: { $0.name == m }) else { continue }
+            seen.insert(m)
+            out.append(e)
+        }
+        return out
     }
 
     var updatesAvailable: [String] {
@@ -267,12 +283,12 @@ final class Manager: ObservableObject {
 
     // MARK: Tests
 
-    func test(_ apps: [RegisteredApp], title: String) {
+    func test(_ apps: [RegisteredApp], title: String, trialModel: String? = nil) {
         guard job == nil else { return }
         Task {
             job = Job(title: title, canCancel: true)
             cancelRequested = false
-            await performTests(apps)
+            await performTests(apps, trialModel: trialModel)
             job = nil
             await refresh()
         }
@@ -284,8 +300,38 @@ final class Manager: ObservableObject {
         job?.detail = "Stopping…"
     }
 
-    /// Runs each app's check, one after another, and logs every result.
-    private func performTests(_ list: [RegisteredApp]) async {
+    /// Runs the app's check with another installed model, without changing what the app uses.
+    func tryModel(_ model: String, for app: RegisteredApp) {
+        test([app], title: "Trying \(model) with \(app.name)", trialModel: model)
+    }
+
+    /// Switches the app to another model: apps read their entry in apps.json before their work.
+    /// Keeps `models` in step, and logs the change. Returns false if apps.json couldn't be changed.
+    @discardableResult
+    func useModel(_ model: String, for app: RegisteredApp) -> Bool {
+        var (registry, error) = Registry.load()
+        guard error == nil, let i = registry.apps.firstIndex(where: { $0.id == app.id }) else {
+            message = "Couldn't switch \(app.name): " + (error ?? "it isn't in apps.json any more.")
+            return false
+        }
+        let before = registry.apps[i].currentModel
+        guard before != model else { return true }
+        var list = registry.apps[i].models
+        if let before, let j = list.firstIndex(of: before) { list[j] = model } else { list.insert(model, at: 0) }
+        var seen = Set<String>()
+        registry.apps[i].models = list.filter { seen.insert($0).inserted }
+        registry.apps[i].model = model
+        registry.save()
+        History.append(HistoryEvent(kind: .modelChosen, model: model, from: before, to: model, by: "manager",
+                                    app: app.id, appName: app.name))
+        apps = registry.apps
+        history = History.load()
+        return true
+    }
+
+    /// Runs each app's check, one after another, and logs every result. Each check gets the model to use
+    /// in LOCAL_AI_MODEL: the app's chosen model, or `trialModel` to try another one.
+    private func performTests(_ list: [RegisteredApp], trialModel: String? = nil) async {
         if MemoryPressure.level() == .critical {
             message = "The Mac is short of memory right now, so the checks didn't start. Close something heavy and try again."
             return
@@ -296,10 +342,13 @@ final class Manager: ObservableObject {
             job?.detail = "Checking \(app.name) (\(i + 1) of \(list.count))"
             job?.output = ""
             job?.fraction = Double(i) / Double(max(list.count, 1))
-            let digests = Dictionary(uniqueKeysWithValues: app.models.compactMap { name in
+            let model = trialModel ?? app.currentModel
+            let tested = trialModel.map { [$0] } ?? app.models
+            let digests = Dictionary(uniqueKeysWithValues: tested.compactMap { name in
                 models.first { $0.name == name }.map { (name, $0.shortDigest) }
             })
-            var event = HistoryEvent(kind: .test, app: app.id, appName: app.name, digests: digests, ollama: ollamaVersion)
+            var event = HistoryEvent(kind: .test, model: model, app: app.id, appName: app.name, digests: digests,
+                                     ollama: ollamaVersion, trial: trialModel == nil ? nil : true)
 
             guard let command = app.check, !command.trimmingCharacters(in: .whitespaces).isEmpty else {
                 event.result = "skipped"; event.summary = "No check command is registered for this app."
@@ -315,7 +364,8 @@ final class Manager: ObservableObject {
             let r = CheckRunner()
             runner = r
             runningAppId = app.id
-            let outcome = await r.run(command, in: app.folderURL, outputFile: file) { text in
+            let outcome = await r.run(command, in: app.folderURL, outputFile: file,
+                                      environment: model.map { ["LOCAL_AI_MODEL": $0] } ?? [:]) { text in
                 Task { @MainActor in self.job?.output = text }
             }
             runner = nil
@@ -336,7 +386,7 @@ final class Manager: ObservableObject {
             }
             History.append(event)
             history = History.load()
-            summary.append("\(app.name): \(event.result ?? "?")")
+            summary.append("\(app.name)\(trialModel.map { " with \($0)" } ?? ""): \(event.result ?? "?")")
         }
         job?.fraction = 1
         if !summary.isEmpty { message = "Checks finished. " + summary.joined(separator: "; ") + "." }

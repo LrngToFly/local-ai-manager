@@ -93,8 +93,11 @@ struct HistoryRow: View {
         case .backupRemoved: return "Backup \(m) removed\(who)"
         case .rolledBack: return "\(m) went back: \(event.from ?? "?") → \(event.to ?? "?")"
         case .updateFailed: return "Update of \(event.model ?? "Ollama") didn't finish"
+        case .modelChosen:
+            return "\(event.appName ?? event.app ?? "?") switched to \(event.to ?? "?")" + (event.from.map { " (was \($0))" } ?? "")
         case .test:
-            var s = "\(event.appName ?? event.app ?? "?"): \(resultWord(event.result).lowercased())"
+            let tried = event.trial == true ? " tried \(m)," : ""
+            var s = "\(event.appName ?? event.app ?? "?"):\(tried) \(resultWord(event.result).lowercased())"
             if let sec = event.seconds { s += " in \(formatDuration(sec))" }
             return s
         }
@@ -125,6 +128,7 @@ struct HistoryRow: View {
         case .backupMade: Image(systemName: "archivebox").foregroundStyle(.secondary)
         case .rolledBack: Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(.orange)
         case .updateFailed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+        case .modelChosen: Image(systemName: "arrow.triangle.swap").foregroundStyle(.blue)
         }
     }
 }
