@@ -5,6 +5,7 @@ import SwiftUI
 /// What the window shows: a page in the sidebar, and the check output open in a sheet.
 enum Page: Hashable {
     case models
+    case families
     case app(String)
     case usage
     case history
@@ -140,6 +141,9 @@ struct MenuBarContent: View {
             if job.canCancel { Button("Stop") { manager.cancelJob() } }
         }
         ForEach(manager.updatesAvailable, id: \.self) { Text("Update available: \($0)") }
+        if manager.newFamilyModelCount > 0 {
+            Button("New in your model families: \(manager.newFamilyModelCount)") { open(.families) }
+        }
         if let v = manager.ollamaUpdate { Text("Update available: Ollama \(v)") }
         if !manager.apps.isEmpty {
             Divider()

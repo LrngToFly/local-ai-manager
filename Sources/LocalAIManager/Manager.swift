@@ -54,6 +54,13 @@ final class Manager: ObservableObject {
     @Published private(set) var memoryPressure = MemoryPressure.Level.normal
     @Published private(set) var swapUsed: Int64?
     @Published private(set) var outputsSize: (files: Int, bytes: Int64) = (0, 0)
+    /// Model families you watch (watch.json), what's known and new in each, and ollama.com's library.
+    @Published private(set) var families: [ModelFamily] = []
+    @Published private(set) var familiesError: String?
+    @Published private(set) var familyState: [String: FamilyState] = Families.loadState()
+    @Published private(set) var library: [LibraryModel] = []
+    @Published private(set) var libraryError: String?
+    @Published private(set) var libraryChecked: Date?
     /// Re-test apps whose model or Ollama changed, by itself, while you're away from the Mac.
     @Published var autoRetest = UserDefaults.standard.bool(forKey: "autoRetest") {
         didSet { UserDefaults.standard.set(autoRetest, forKey: "autoRetest") }
@@ -107,6 +114,7 @@ final class Manager: ObservableObject {
         if let list = read.apps { apps = list }
         registryError = read.fileError
         registrySkipped = read.skipped
+        reloadFamilies()
         reloadHistory()
         refreshUsage()
         memoryPressure = MemoryPressure.level()
@@ -454,7 +462,106 @@ final class Manager: ObservableObject {
 
     /// Things worth a look: updates, and apps that need one.
     var attentionCount: Int {
-        updatesAvailable.count + (ollamaUpdate == nil ? 0 : 1) + apps.filter(needsAttention).count
+        updatesAvailable.count + (ollamaUpdate == nil ? 0 : 1) + apps.filter(needsAttention).count + newFamilyModelCount
+    }
+
+    // MARK: Model families
+
+    /// Reads watch.json again (it's small: every refresh, so an edit by hand shows within 20 seconds).
+    private func reloadFamilies() {
+        let read = Families.load()
+        if read.error == nil, read.families != families { families = read.families }
+        familiesError = read.error
+    }
+
+    /// Reads ollama.com's library and notes the models that are new in each family.
+    /// Part of the update check (every 6 hours). On any failure nothing changes but the message.
+    func checkFamilies() async {
+        reloadFamilies()
+        switch await Families.fetchLibrary() {
+        case .failure(let e):
+            libraryError = e.message
+        case .success(let list):
+            library = list
+            libraryError = nil
+            libraryChecked = Date()
+            var state = familyState
+            _ = Families.update(&state, families: families, library: list)
+            saveFamilyState(state)
+        }
+    }
+
+    /// New models per family name, newest first, with when the manager first saw each.
+    var newInFamilies: [String: [(name: String, since: Date)]] {
+        var out: [String: [(name: String, since: Date)]] = [:]
+        for family in families {
+            guard let new = familyState[family.name]?.new, !new.isEmpty else { continue }
+            out[family.name] = new.map { ($0.key, $0.value) }.sorted { ($0.since, $1.name) > ($1.since, $0.name) }
+        }
+        return out
+    }
+
+    var newFamilyModelCount: Int { newInFamilies.values.reduce(0) { $0 + $1.count } }
+
+    func libraryModel(_ name: String) -> LibraryModel? { library.first { $0.name == name } }
+
+    /// The family an installed model belongs to, if any.
+    func family(of model: InstalledModel) -> ModelFamily? {
+        guard let name = Families.libraryName(of: model.name) else { return nil }
+        return families.first { $0.matches(name) }
+    }
+
+    /// Adds a family, or changes the one with the same name. Returns false if watch.json couldn't be written.
+    @discardableResult
+    func saveFamily(_ family: ModelFamily, replacing old: String? = nil) -> Bool {
+        var list = families
+        if let i = list.firstIndex(where: { $0.name == (old ?? family.name) }) { list[i] = family } else { list.append(family) }
+        guard writeFamilies(list) else { return false }
+        if let old, old != family.name {
+            var state = familyState
+            state[family.name] = state.removeValue(forKey: old)
+            saveFamilyState(state)
+        }
+        baselineFamilies()
+        return true
+    }
+
+    func removeFamily(_ family: ModelFamily) {
+        guard writeFamilies(families.filter { $0.name != family.name }) else { return }
+        var state = familyState
+        state[family.name] = nil
+        saveFamilyState(state)
+    }
+
+    func markSeen(_ model: String?, in family: String) {
+        var state = familyState
+        Families.markSeen(model, in: family, state: &state)
+        saveFamilyState(state)
+    }
+
+    private func writeFamilies(_ list: [ModelFamily]) -> Bool {
+        do {
+            try Families.save(list)
+            families = list
+            familiesError = nil
+            return true
+        } catch {
+            message = "Couldn't save watch.json: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    /// A family added or changed takes what it matches today as known, if the library has been read.
+    private func baselineFamilies() {
+        guard !library.isEmpty else { return }
+        var state = familyState
+        _ = Families.update(&state, families: families, library: library)
+        saveFamilyState(state)
+    }
+
+    private func saveFamilyState(_ state: [String: FamilyState]) {
+        familyState = state
+        Families.saveState(state)
     }
 
     // MARK: Notifications
@@ -480,6 +587,7 @@ final class Manager: ObservableObject {
         }
         remote = results
         latestOllama = await Ollama.latestHomebrewVersion()
+        await checkFamilies()
         lastUpdateCheck = Date()
         if notify { notifyAboutUpdates() }
     }
@@ -493,6 +601,12 @@ final class Manager: ObservableObject {
             if case .updateAvailable(let id) = status, !told.contains("\(name)@\(id)") {
                 told.insert("\(name)@\(id)")
                 lines.append("A new version of \(name) is available.")
+            }
+        }
+        for (family, names) in newInFamilies.mapValues({ $0.map(\.name) }) {
+            for name in names where !told.contains("family@\(name)") {
+                told.insert("family@\(name)")
+                lines.append("ollama.com has a new model in your \(family) family: \(name).")
             }
         }
         if let v = ollamaUpdate, !told.contains("ollama@\(v)") {

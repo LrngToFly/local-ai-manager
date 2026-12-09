@@ -36,6 +36,7 @@ struct ContentView: View {
     @ViewBuilder private var page: some View {
         switch nav.page ?? .models {
         case .models: ModelsPage()
+        case .families: FamiliesView()
         case .app(let id):
             if let app = manager.app(id) {
                 AppDetailView(app: app).id(id)
@@ -57,6 +58,9 @@ struct Sidebar: View {
     var body: some View {
         List(selection: $nav.page) {
             Label("Models", systemImage: "cpu").tag(Page.models)
+            Label("Families", systemImage: "square.stack.3d.up")
+                .badge(manager.newFamilyModelCount)
+                .tag(Page.families)
             Label("Usage", systemImage: "chart.bar").tag(Page.usage)
             Label("History", systemImage: "clock.arrow.circlepath").tag(Page.history)
             Section("Apps") {
@@ -270,6 +274,7 @@ struct ModelCard: View {
                 memoryLabel
             }
             .font(.callout).foregroundStyle(.secondary)
+            familyLine
 
             if users.isEmpty {
                 Text("No registered app uses this model.").foregroundStyle(.secondary)
@@ -342,6 +347,36 @@ struct ModelCard: View {
             Label("Can't check: \(why)", systemImage: "questionmark.circle").foregroundStyle(.secondary)
         case nil:
             if manager.checkingUpdates { ProgressView().controlSize(.small) }
+        }
+    }
+
+    /// Its family, anything new in it, and when ollama.com last changed the model.
+    @ViewBuilder private var familyLine: some View {
+        let entry = Families.libraryName(of: model.name).flatMap(manager.libraryModel)
+        let family = manager.family(of: model)
+        let new = family.flatMap { manager.newInFamilies[$0.name] } ?? []
+        if entry != nil || family != nil {
+            HStack(spacing: 14) {
+                if let family {
+                    Button {
+                        nav.page = .families
+                    } label: {
+                        Label(new.isEmpty ? "\(family.name) family" : "\(family.name) family: \(new.map(\.name).joined(separator: ", ")) new on ollama.com",
+                              systemImage: new.isEmpty ? "square.stack.3d.up" : "sparkles")
+                    }
+                    .buttonStyle(.link)
+                    .foregroundStyle(new.isEmpty ? Color.secondary : Color.orange)
+                }
+                if let updated = entry?.updated {
+                    if Date().timeIntervalSince(updated) > Families.staleAfter {
+                        Label("ollama.com hasn't updated it since \(updated.formatted(date: .abbreviated, time: .omitted))",
+                              systemImage: "hourglass").foregroundStyle(.orange)
+                    } else {
+                        Label("Updated on ollama.com \(updated.formatted(date: .abbreviated, time: .omitted))", systemImage: "globe")
+                    }
+                }
+            }
+            .font(.callout).foregroundStyle(.secondary)
         }
     }
 

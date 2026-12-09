@@ -2,13 +2,21 @@
 
 A small Mac app (window and menu bar icon) for the local AI models on this Mac and the apps that use them.
 
-The window has a sidebar: **Models**, **Usage**, **History**, and a page for each registered app.
+The window has a sidebar: **Models**, **Families**, **Usage**, **History**, and a page for each registered app.
 
 - **Models**: at the top, **Memory** (below). Then each installed model, whether it's in memory, whether
   ollama.com has a newer version (with a link to its page), and every registered app that uses it with its last
   test result. An app is flagged when the model or Ollama changed since its last test. Problems with `apps.json`
   show here too: a file that isn't valid JSON (the window keeps showing the last good list) and entries that
   were left out, with the reason.
+- **Families**: model families you watch, each a name and name patterns (`gemma*`, `*gemma*`). With every
+  update check the manager reads ollama.com's library and tells you (on the page, in the menu bar and with one
+  notification) when a new model matching a family appears, such as `gemma5` or `medgemma2`. A family's models
+  are listed with their sizes, whether ollama.com only runs them in its cloud, and when ollama.com last changed
+  them (flagged after a year without a change). What a family matches when you add it or change its patterns
+  counts as known; only later arrivals are new until you mark them seen. Installed ollama.com models that no
+  family covers get a suggested family. Each model card shows its family and when ollama.com last changed it.
+  Nothing is downloaded: try a new model by pulling it yourself, then trying it from an app's page.
 - **An app's page**: its folder, check command and notes; anything in its entry that needs a look (a chosen
   model that isn't in its list, a model that isn't installed, no check, a missing folder, an id that isn't
   lowercase with dashes); its last check with its summary, whether the output named the model it was asked to
@@ -48,7 +56,7 @@ The window has a sidebar: **Models**, **Usage**, **History**, and a page for eac
   because its model or Ollama changed, the manager runs its check itself once the screen is locked or the Mac
   has been idle for 10 minutes, if memory pressure is normal and nothing else runs; each app at most once every
   6 hours, at background priority. You get a notification with the results.
-- **Notifications**: one per new model or Ollama version (checked every 6 hours), when checks finish while the
+- **Notifications**: one per new model version, new model in a family you watch, or Ollama version (checked every 6 hours), when checks finish while the
   window isn't in front (naming any that failed), and when an app records more than numbers.
 - **Menu bar**: Ollama's version, the models and which are in memory, a running job with **Stop**, each app's
   status (click to open its page), updates, Test Apps That Need It, and the two settings.
@@ -86,6 +94,8 @@ In `~/Library/Application Support/Local AI Manager/`:
 | --- | --- |
 | `apps.json` | The registry. One entry per app: `id`, `name`, `folder`, `models`, `model` (the chosen one, optional), `check`, `background`, `notes`. |
 | `history.jsonl` | The log, one event per line. |
+| `watch.json` | The model families you watch: `{"families": [{"name": "Gemma", "patterns": ["gemma*"]}]}`. Edit it here or in the window. |
+| `watch-state.json` | Per family, the models already known and the new ones not yet marked seen. The manager's own. |
 | `test-output/` | Full output of every check and Ollama upgrade; the newest 20 per app are kept. |
 | `usage/` | Usage recording, readable by you only: `<app>.capture.json` (on until a date), `<app>.jsonl` (one line of numbers per request while on), `<app>.ending.jsonl` (briefly, while a recording is summarized), `summaries.json` (what's kept; a damaged one is set aside as `summaries.damaged-….json`, not overwritten). |
 
@@ -202,3 +212,10 @@ busy. Do background work only when you're away from the Mac.
 A model tag on ollama.com can be a list of variants (llama.cpp and MLX for Apple chips). The app asks the
 registry for the tag's variant list and compares the installed model's digest with it, without downloading
 anything. Ollama's newest version comes from Homebrew's formula API.
+
+Families come from ollama.com's library page (`ollama.com/library?sort=newest`, which lists the whole library),
+because ollama.com has no machine-readable list of its library (`ollama.com/api/tags` lists only its cloud
+models). Reading a web page can break when ollama.com redesigns it: if the page yields fewer than 50 models,
+the Families page says it couldn't be read and nothing is marked new or forgotten. Ollama's own record of an
+installed model names its architecture (`gemma4_unified`), not its lineage, and Hugging Face's lineage tags
+are too inconsistent to filter on, so a family is what your patterns say.

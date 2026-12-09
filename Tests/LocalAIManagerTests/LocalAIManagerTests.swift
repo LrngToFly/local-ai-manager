@@ -292,3 +292,139 @@ final class CheckRunnerTests: XCTestCase {
         XCTAssertEqual(CheckRunner.exitCode(15), 128 + 15)
     }
 }
+
+final class FamilyTests: XCTestCase {
+    override func setUp() { _ = TestFolder.url }
+
+    func testFilesUseTheTestFolder() {
+        XCTAssertTrue(Families.file.path.hasPrefix(TestFolder.url.path))
+        XCTAssertTrue(Families.stateFile.path.hasPrefix(TestFolder.url.path))
+    }
+
+    func testGlob() {
+        XCTAssertTrue(Families.glob("gemma*", matches: "gemma4"))
+        XCTAssertTrue(Families.glob("gemma*", matches: "Gemma"))
+        XCTAssertFalse(Families.glob("gemma*", matches: "medgemma2"))
+        XCTAssertTrue(Families.glob("*gemma*", matches: "medgemma2"))
+        XCTAssertTrue(Families.glob("qwen?", matches: "qwen3"))
+        XCTAssertFalse(Families.glob("qwen?", matches: "qwen3-coder"))
+        XCTAssertTrue(Families.glob("llama3.*", matches: "llama3.2"))
+        XCTAssertFalse(Families.glob("llama", matches: "llama3"))
+    }
+
+    func testPatternsFromText() {
+        XCTAssertEqual(Families.patterns(from: " Gemma*, medgemma*  gemma* "), ["gemma*", "medgemma*"])
+        XCTAssertEqual(Families.patterns(from: " , "), [])
+    }
+
+    func testSuggestions() {
+        XCTAssertEqual(Families.suggestion(for: "gemma4:12b"), ModelFamily(name: "Gemma", patterns: ["gemma*"]))
+        XCTAssertEqual(Families.suggestion(for: "llama3.2"), ModelFamily(name: "Llama", patterns: ["llama*"]))
+        XCTAssertEqual(Families.suggestion(for: "qwen3-coder:30b"), ModelFamily(name: "Qwen", patterns: ["qwen*"]))
+        XCTAssertEqual(Families.suggestion(for: "gpt-oss:20b"), ModelFamily(name: "Gpt", patterns: ["gpt*"]))
+        XCTAssertNil(Families.suggestion(for: "hf.co/someone/thing:q4"))
+        XCTAssertNil(Families.suggestion(for: "someone/thing"))
+        let watched = [ModelFamily(name: "Gemma", patterns: ["gemma*"])]
+        let s = Families.suggestions(installed: ["gemma4:12b", "gemma3:4b", "qwen3:8b", "qwen3:4b"], families: watched)
+        XCTAssertEqual(s.map(\.model), ["qwen3:8b"])
+    }
+
+    func testFirstCheckKnowsEverythingThenFlagsNewModels() {
+        let family = ModelFamily(name: "Gemma", patterns: ["gemma*"])
+        var state: [String: FamilyState] = [:]
+        let day1 = [LibraryModel(name: "gemma3"), LibraryModel(name: "gemma4"), LibraryModel(name: "qwen3")]
+        XCTAssertEqual(Families.update(&state, families: [family], library: day1), [:])
+        XCTAssertEqual(state["Gemma"]?.known, ["gemma3", "gemma4"])
+
+        let day2 = day1 + [LibraryModel(name: "gemma5"), LibraryModel(name: "medgemma2")]
+        XCTAssertEqual(Families.update(&state, families: [family], library: day2), ["Gemma": ["gemma5"]])
+        XCTAssertEqual(Array(state["Gemma"]!.new.keys), ["gemma5"])
+        // Told once: the next check doesn't report it again.
+        XCTAssertEqual(Families.update(&state, families: [family], library: day2), [:])
+
+        // Widening the patterns doesn't flag old models, and keeps what's still new.
+        let wider = ModelFamily(name: "Gemma", patterns: ["gemma*", "*gemma*"])
+        XCTAssertEqual(Families.update(&state, families: [wider], library: day2), [:])
+        XCTAssertEqual(state["Gemma"]?.known, ["gemma3", "gemma4", "medgemma2"])
+        XCTAssertNotNil(state["Gemma"]?.new["gemma5"])
+
+        Families.markSeen("gemma5", in: "Gemma", state: &state)
+        XCTAssertEqual(state["Gemma"]?.new, [:])
+        XCTAssertEqual(state["Gemma"]?.known, ["gemma3", "gemma4", "gemma5", "medgemma2"])
+
+        // A family no longer watched loses its state.
+        _ = Families.update(&state, families: [], library: day2)
+        XCTAssertNil(state["Gemma"])
+    }
+
+    func testWatchFile() throws {
+        let file = TestFolder.url.appendingPathComponent("watch-test.json")
+        XCTAssertEqual(Families.load(from: file).families, [])
+        XCTAssertNil(Families.load(from: file).error)
+        let list = [ModelFamily(name: "Gemma", patterns: ["gemma*"])]
+        try Families.save(list, to: file)
+        XCTAssertEqual(Families.load(from: file).families, list)
+        XCTAssertNotNil(Families.parse(Data("{\"families\": [{\"name\": 1}]}".utf8)).error)
+
+        let stateFile = TestFolder.url.appendingPathComponent("watch-state-test.json")
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let state = ["Gemma": FamilyState(patterns: ["gemma*"], known: ["gemma4"], new: ["gemma5": date])]
+        Families.saveState(state, to: stateFile)
+        XCTAssertEqual(Families.loadState(from: stateFile), state)
+    }
+
+    /// The two layouts ollama.com uses: its library page and its search page.
+    func testParsesOllamaListings() {
+        let library = """
+        <ul><li class="flex items-baseline border-b py-6">
+          <a href="/library/medgemma2" class="group w-full space-y-5">
+            <div title="medgemma2" class="flex flex-col"><h2><span class="group-hover:underline truncate">medgemma2</span></h2>
+              <p class="max-w-lg break-words text-neutral-800 text-md">Google&#39;s most advanced open model for health AI.</p></div>
+            <span  class="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs">vision</span>
+            <span  class="inline-flex items-center rounded-md bg-[#ddf4ff] px-2 py-0.5 text-xs">e4b</span>
+            <span  class="inline-flex items-center rounded-md bg-[#ddf4ff] px-2 py-0.5 text-xs">26b</span>
+            <p class="flex"><span class="flex items-center"><svg><path d="M3 16"></path></svg><span >30.5K</span></span>
+              <span class="flex items-center" title="Dec 3, 2026 7:01 AM UTC"><span >6 days ago</span></span></p>
+          </a></li>
+        <li class="flex"><a href="/library/kimi-k3.1-pro"><p class="x">Big.</p>
+            <span  class="inline-flex items-center rounded-md bg-indigo-50 px-2">tools</span>
+            <span  class="inline-flex items-center rounded-md bg-cyan-50 px-2">cloud</span></a></li>
+        <li class="other"><a href="/blog">not a model</a></li></ul>
+        """
+        let a = Families.parseLibrary(library)
+        XCTAssertEqual(a.map(\.name), ["medgemma2", "kimi-k3.1-pro"])
+        XCTAssertEqual(a[0].summary, "Google's most advanced open model for health AI.")
+        XCTAssertEqual(a[0].sizes, ["e4b", "26b"])
+        XCTAssertEqual(a[0].capabilities, ["vision"])
+        XCTAssertFalse(a[0].cloudOnly)
+        XCTAssertEqual(a[0].updated, ISO8601DateFormatter().date(from: "2026-12-03T07:01:00Z"))
+        XCTAssertTrue(a[1].cloudOnly)
+        XCTAssertNil(a[1].updated)
+
+        let search = """
+        <li  class="border-t"><a href="/library/gemma4" class="group grid">
+          <h2 title="gemma4"><span >gemma4</span></h2>
+          <span class="flex-none" title="Updated October 12, 2026">1mo</span>
+          <span  class="inline-flex items-center rounded-md bg-indigo-50 px-2">thinking</span>
+          <span  class="inline-flex items-center rounded-md bg-cyan-50 px-2">cloud</span>
+          <span  class="inline-flex items-center rounded-md bg-[#ddf4ff] px-2">12b</span>
+          <p class="mt-1">Gemma 4 models.</p></a></li>
+        """
+        let b = Families.parseLibrary(search)
+        XCTAssertEqual(b.first?.name, "gemma4")
+        XCTAssertEqual(b.first?.updated, ISO8601DateFormatter().date(from: "2026-10-12T00:00:00Z"))
+        XCTAssertEqual(b.first?.summary, "Gemma 4 models.")
+        XCTAssertTrue(b.first?.cloud == true && b.first?.cloudOnly == false)
+    }
+
+    func testMembersNewestFirst() {
+        let lib = [LibraryModel(name: "gemma2", updated: Date(timeIntervalSince1970: 1)),
+                   LibraryModel(name: "gemma4", updated: Date(timeIntervalSince1970: 3)),
+                   LibraryModel(name: "gemma3", updated: Date(timeIntervalSince1970: 2)),
+                   LibraryModel(name: "llama3", updated: Date(timeIntervalSince1970: 9))]
+        let m = Families.members(of: ModelFamily(name: "G", patterns: ["gemma*"]), in: lib)
+        XCTAssertEqual(m.map(\.name), ["gemma4", "gemma3", "gemma2"])
+        XCTAssertEqual(Families.libraryName(of: "gemma4:12b"), "gemma4")
+        XCTAssertNil(Families.libraryName(of: "someone/gemma4"))
+    }
+}
