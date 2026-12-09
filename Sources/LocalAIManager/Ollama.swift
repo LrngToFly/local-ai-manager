@@ -185,11 +185,25 @@ enum Ollama {
 
     // MARK: Helpers
 
+    private static let isoFormatter = ISO8601DateFormatter()
+
     /// Ollama writes nanoseconds, which ISO8601DateFormatter can't read: drop the fraction.
     static func parseDate(_ s: String?) -> Date? {
         guard let s else { return nil }
         let trimmed = s.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
-        return ISO8601DateFormatter().date(from: trimmed)
+        return isoFormatter.date(from: trimmed)
+    }
+
+    /// The model's page on ollama.com (its tags), or nil for models from elsewhere.
+    static func pageURL(of name: String) -> URL? {
+        guard let ref = ModelReference(name), ref.host == "registry.ollama.ai" else { return nil }
+        let path = ref.namespace == "library" ? "library/\(ref.repository)" : "\(ref.namespace)/\(ref.repository)"
+        return URL(string: "https://ollama.com/\(path)/tags")
+    }
+
+    /// Ollama's release notes for a version.
+    static func releaseNotesURL(_ version: String) -> URL? {
+        URL(string: "https://github.com/ollama/ollama/releases/tag/v\(version)")
     }
 }
 

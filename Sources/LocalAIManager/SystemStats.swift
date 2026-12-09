@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import IOKit
 
@@ -13,6 +14,26 @@ enum SystemStats {
         var size = MemoryLayout<xsw_usage>.size
         guard sysctlbyname("vm.swapusage", &usage, &size, nil, 0) == 0 else { return nil }
         return Int64(usage.xsu_used)
+    }
+
+    /// Seconds since the last key press, click or mouse move (`HIDIdleTime`). Nil if it can't be read.
+    static func secondsIdle() -> Double? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? NSNumber else { return nil }
+        return value.doubleValue / 1_000_000_000
+    }
+
+    static func screenLocked() -> Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return d["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
+    /// You're away: the screen is locked, or nothing was touched for `idleMinutes`.
+    static func userAway(idleMinutes: Double = 10) -> Bool {
+        screenLocked() || (secondsIdle() ?? 0) >= idleMinutes * 60
     }
 
     /// How busy the GPU is right now, 0 to 100 ("Device Utilization %" in the IORegistry).

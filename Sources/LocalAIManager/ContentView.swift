@@ -3,37 +3,105 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var manager: Manager
-    @State private var tab = 0
+    @EnvironmentObject var nav: Navigation
 
     var body: some View {
-        VStack(spacing: 0) {
-            HeaderBar()
-            if let job = manager.job { JobPanel(job: job) }
-            if let msg = manager.message {
-                HStack(alignment: .top) {
-                    Image(systemName: "info.circle")
-                    Text(msg).textSelection(.enabled)
-                    Spacer()
-                    Button { manager.message = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+        NavigationSplitView {
+            Sidebar()
+                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
+        } detail: {
+            VStack(spacing: 0) {
+                HeaderBar()
+                if let job = manager.job { JobPanel(job: job) }
+                if let msg = manager.message {
+                    HStack(alignment: .top) {
+                        Image(systemName: "info.circle")
+                        Text(msg).textSelection(.enabled)
+                        Spacer()
+                        Button { manager.message = nil } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain)
+                            .help("Dismiss")
+                    }
+                    .padding(10)
+                    .background(Color.accentColor.opacity(0.12))
                 }
-                .padding(10)
-                .background(Color.accentColor.opacity(0.12))
+                Divider()
+                page
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            Picker("", selection: $tab) {
-                Text("Models and Apps").tag(0)
-                Text("Usage").tag(2)
-                Text("History").tag(1)
+        }
+        .sheet(item: $nav.output) { OutputSheet(request: $0) }
+    }
+
+    @ViewBuilder private var page: some View {
+        switch nav.page ?? .models {
+        case .models: ModelsPage()
+        case .app(let id):
+            if let app = manager.app(id) {
+                AppDetailView(app: app).id(id)
+            } else {
+                ContentUnavailableView("This app isn't in apps.json any more", systemImage: "questionmark.app")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 380)
-            .padding(.vertical, 10)
-            Divider()
-            switch tab {
-            case 0: OverviewView()
-            case 2: UsageView()
-            default: HistoryView()
+        case .usage: UsageView()
+        case .history: HistoryView()
+        }
+    }
+}
+
+// MARK: - Sidebar
+
+struct Sidebar: View {
+    @EnvironmentObject var manager: Manager
+    @EnvironmentObject var nav: Navigation
+
+    var body: some View {
+        List(selection: $nav.page) {
+            Label("Models", systemImage: "cpu").tag(Page.models)
+            Label("Usage", systemImage: "chart.bar").tag(Page.usage)
+            Label("History", systemImage: "clock.arrow.circlepath").tag(Page.history)
+            Section("Apps") {
+                ForEach(manager.apps) { app in
+                    HStack(spacing: 8) {
+                        AppStatusIcon(app: app).frame(width: 16)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(app.name)
+                            Text(app.currentModel ?? "no model").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if manager.recordings[app.id] != nil {
+                            Image(systemName: "record.circle").foregroundStyle(.purple).help("Recording usage")
+                        }
+                        if !manager.problems(of: app).isEmpty || manager.usageProblems[app.id] != nil {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                .help("Its entry or its recorded usage needs a look")
+                        }
+                    }
+                    .tag(Page.app(app.id))
+                }
+                if manager.apps.isEmpty {
+                    Text("No apps registered yet").foregroundStyle(.secondary)
+                }
             }
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    manager.testNeeded()
+                } label: {
+                    Label("Test Apps That Need It (\(manager.appsNeedingTest.count))", systemImage: "checkmark.circle.badge.questionmark")
+                }
+                .disabled(manager.job != nil || manager.appsNeedingTest.isEmpty)
+                .help("Runs the check of every app that was never tested, or whose model or Ollama changed since (⇧⌘T)")
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([Paths.registry])
+                } label: {
+                    Label("Show apps.json", systemImage: "doc.text")
+                }
+                .help("Apps register in apps.json. The window picks up changes within 20 seconds.")
+            }
+            .buttonStyle(.borderless)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -51,7 +119,11 @@ struct HeaderBar: View {
                 Text(manager.reachable ? "Ollama \(manager.ollamaVersion ?? "")" : "Ollama isn't running")
                     .font(.headline)
                 if let v = manager.ollamaUpdate {
-                    Text("Ollama \(v) is available").font(.caption).foregroundStyle(.orange)
+                    HStack(spacing: 6) {
+                        Text("Ollama \(v) is available").foregroundStyle(.orange)
+                        if let url = Ollama.releaseNotesURL(v) { Link("What's new", destination: url) }
+                    }
+                    .font(.caption)
                 } else if let checked = manager.lastUpdateCheck {
                     Text("Checked for updates \(checked.formatted(.relative(presentation: .named)))")
                         .font(.caption).foregroundStyle(.secondary)
@@ -68,7 +140,7 @@ struct HeaderBar: View {
             }
             .disabled(manager.checkingUpdates)
             Button { Task { await manager.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                .help("Refresh")
+                .help("Refresh (⌘R)")
         }
         .padding(14)
         .background(.bar)
@@ -96,7 +168,7 @@ struct JobPanel: View {
                 Text(job.title).font(.headline)
                 if !job.detail.isEmpty { Text("— \(job.detail)").foregroundStyle(.secondary) }
                 Spacer()
-                if job.canCancel { Button("Stop") { manager.cancelJob() } }
+                if job.canCancel { Button("Stop") { manager.cancelJob() }.help("Stops the check and everything it started (⌘.)") }
             }
             if let f = job.fraction { ProgressView(value: f) }
             if !job.output.isEmpty {
@@ -119,17 +191,15 @@ struct JobPanel: View {
     }
 }
 
-// MARK: - Models and apps
+// MARK: - Models page
 
-struct OverviewView: View {
+struct ModelsPage: View {
     @EnvironmentObject var manager: Manager
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let err = manager.registryError {
-                    Label(err, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                }
+                RegistryIssues()
                 if manager.mainModels.isEmpty {
                     Text(manager.reachable ? "No models are installed." : "Start Ollama to see its models: brew services start ollama")
                         .foregroundStyle(.secondary)
@@ -141,15 +211,36 @@ struct OverviewView: View {
                           systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
-                RegistryFooter()
             }
             .padding(16)
         }
     }
 }
 
+/// Problems with apps.json as a whole, and entries that were left out.
+struct RegistryIssues: View {
+    @EnvironmentObject var manager: Manager
+
+    var body: some View {
+        if let err = manager.registryError {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(err, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                Text("Showing the apps from the last time it could be read. Fix the file and the window picks it up within 20 seconds.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if !manager.registrySkipped.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Some entries in apps.json were left out", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                ForEach(manager.registrySkipped, id: \.self) { Text("• " + $0).font(.callout) }
+            }
+        }
+    }
+}
+
 struct ModelCard: View {
     @EnvironmentObject var manager: Manager
+    @EnvironmentObject var nav: Navigation
     let model: InstalledModel
     @State private var confirmUpdate = false
     @State private var confirmRollback = false
@@ -163,6 +254,10 @@ struct ModelCard: View {
                 Text(model.name).font(.title3.bold())
                 Text(model.shortDigest).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     .help("Version id (as in ollama list)")
+                if let url = Ollama.pageURL(of: model.name) {
+                    Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                        .help("Its page on ollama.com")
+                }
                 Spacer()
                 remoteBadge
             }
@@ -180,7 +275,7 @@ struct ModelCard: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(users) { app in
-                        AppRow(app: app)
+                        AppLine(app: app, model: model.name)
                         if app.id != users.last?.id { Divider() }
                     }
                 }
@@ -189,8 +284,8 @@ struct ModelCard: View {
 
             HStack {
                 if !users.isEmpty {
-                    Button("Test All Apps") { manager.test(users, title: "Checking apps that use \(model.name)") }
-                        .disabled(manager.job != nil)
+                    Button("Test All Apps") { manager.test(users.filter(\.hasCheck), title: "Checking apps that use \(model.name)") }
+                        .disabled(manager.job != nil || !users.contains(where: \.hasCheck))
                 }
                 if case .updateAvailable = manager.remote[model.name] {
                     Button("Update…") { confirmUpdate = true }
@@ -215,9 +310,9 @@ struct ModelCard: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("""
-            1. The current version is kept as \(Manager.backupName(of: model.name)) so you can go back. \
-            It shares files with the current version, so it takes almost no extra space.
-            2. The new version is downloaded. Apps using \(model.name) right now keep working.
+            1. The new version is downloaded. Apps using \(model.name) right now keep working.
+            2. If it really is new, the current version is kept as \(Manager.backupName(of: model.name)) so you can \
+            go back (replacing an older backup). It shares files with the model, so it takes almost no extra space.
             3. Each app's AI check runs, one after another: \(users.map(\.name).joined(separator: ", ")). \
             This loads the model and can take several minutes.
             """)
@@ -261,234 +356,77 @@ struct ModelCard: View {
     }
 }
 
-struct AppRow: View {
+/// One app under a model: its status in a line, and a way to its page.
+struct AppLine: View {
     @EnvironmentObject var manager: Manager
+    @EnvironmentObject var nav: Navigation
     let app: RegisteredApp
-    @State private var switchTo: String?
-    @State private var recordDays: Int?
+    let model: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            statusIcon.frame(width: 20)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
+        HStack(spacing: 10) {
+            AppStatusIcon(app: app).frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
                     Text(app.name).font(.body.weight(.medium))
-                    if app.background == true {
-                        Text("runs in background").font(.caption2)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                    }
+                    if app.background == true { BackgroundBadge() }
                 }
-                statusText.font(.callout)
-                ForEach(manager.trials(of: app)) { trialRow($0) }
-                usageSection
-                if !app.folderExists {
-                    Text("Folder not found: \(app.folder). Is its drive connected?").font(.caption).foregroundStyle(.orange)
-                }
+                Text(statusLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            if case .done(let e, _) = manager.status(of: app), let file = e.outputFile {
-                Button("Output") { NSWorkspace.shared.open(URL(fileURLWithPath: file)) }
-            }
-            usageMenu
-            modelMenu
             Button("Test") { manager.test([app], title: "Checking \(app.name)") }
-                .disabled(manager.job != nil || app.check == nil)
+                .disabled(manager.job != nil || !app.hasCheck)
                 .help(app.check ?? "No check command registered")
+            Button("Details") { nav.page = .app(app.id) }
         }
         .padding(10)
-        .confirmationDialog("Switch \(app.name) to \(switchTo ?? "")?", isPresented: Binding(
-            get: { switchTo != nil }, set: { if !$0 { switchTo = nil } })) {
-            if let m = switchTo {
-                if app.check != nil {
-                    Button("Switch and Test") {
-                        if manager.useModel(m, for: app), let updated = manager.apps.first(where: { $0.id == app.id }) {
-                            manager.test([updated], title: "Checking \(app.name) with \(m)")
-                        }
-                    }
-                }
-                Button("Switch") { manager.useModel(m, for: app) }
-            }
-            Button("Cancel", role: .cancel) { switchTo = nil }
-        } message: {
-            Text("""
-            \(app.name) reads its model from the manager: \(app.background == true ? "its next batch of work" : "its next request") \
-            uses \(switchTo ?? ""). An app that hasn't been changed to read it keeps \(app.currentModel ?? "its own model") \
-            until it is. Using two different models at once can mean two in memory, or loading one after the other.
-            """)
-        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { nav.page = .app(app.id) }
     }
 
-    // MARK: Usage recording
-
-    @ViewBuilder private var usageSection: some View {
-        if let r = manager.recordings[app.id] {
-            HStack(spacing: 6) {
-                Image(systemName: "record.circle").foregroundStyle(.purple)
-                Text("Recording usage until \(r.capture.until.formatted(date: .abbreviated, time: .shortened)) · "
-                     + "\(r.count) request\(r.count == 1 ? "" : "s") so far")
-                Button("Stop Now") { manager.finishRecording(app) }.controlSize(.mini)
-            }
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        ForEach(manager.latestUsage(of: app)) { u in
-            VStack(alignment: .leading, spacing: 1) {
-                Text(usageHeadline(u)).font(.caption.weight(.medium))
-                Text(usageDetail(u)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                if let share = u.largestShareOfContext, share > 0.9 {
-                    Text("The largest request used \(Int(share * 100))% of the context size: longer inputs would be cut short.")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-            }
-        }
+    private var statusLine: String {
+        var parts: [String] = []
+        if app.currentModel != model { parts.append("Lists it, but uses \(app.currentModel ?? "another model") now") }
+        parts.append(shortStatus(manager.status(of: app), hasCheck: app.hasCheck))
+        return parts.joined(separator: " · ")
     }
+}
 
-    private func usageHeadline(_ u: UsageSummary) -> String {
-        let perDay = Double(u.requests) / Double(max(u.days, 1))
-        return "Usage \(u.firstDay) to \(u.lastDay) (\(u.days) day\(u.days == 1 ? "" : "s")) with \(u.model): "
-            + "\(u.requests) request\(u.requests == 1 ? "" : "s")"
-            + (u.days > 1 ? String(format: ", about %.0f a day", perDay) : "")
+// MARK: - Shared bits
+
+struct BackgroundBadge: View {
+    var body: some View {
+        Text("runs in background").font(.caption2)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Capsule().fill(Color.secondary.opacity(0.15)))
     }
+}
 
-    private func usageDetail(_ u: UsageSummary) -> String {
-        var parts = ["Input typically \(tokens(u.promptMedian)) tokens, 9 in 10 under \(tokens(u.promptP90)), largest \(tokens(u.promptMax))"
-                     + (u.contextSize.map { " of a \(tokens($0)) context" } ?? "")
-                     + "; answers up to \(tokens(u.outputMax))."]
-        var speed: [String] = []
-        if let t = u.tokensPerSecondMedian { speed.append(String(format: "%.1f tokens a second", t)) }
-        if let s = u.secondsMedian { speed.append("typically \(formatDuration(s)) a request") }
-        if !speed.isEmpty { parts.append(speed.joined(separator: ", ").capitalizedFirst + ".") }
-        let pct = u.requests > 0 ? Int((Double(u.coldLoads) / Double(u.requests) * 100).rounded()) : 0
-        parts.append("Had to load the model first for \(u.coldLoads) (\(pct)%)"
-                     + (u.loadSecondsMedian.map { ", about \(formatDuration($0)) each" } ?? "") + ".")
-        return parts.joined(separator: " ")
-    }
+struct AppStatusIcon: View {
+    @EnvironmentObject var manager: Manager
+    let app: RegisteredApp
 
-    private func tokens(_ n: Int) -> String {
-        n >= 1000 ? String(format: "%.1fk", Double(n) / 1000).replacingOccurrences(of: ".0k", with: "k") : "\(n)"
-    }
-
-    private var usageMenu: some View {
-        Menu {
-            if manager.recordings[app.id] != nil {
-                Button("Stop Recording Now") { manager.finishRecording(app) }
-            } else {
-                Section("Record usage for") {
-                    ForEach([1, 7, 14, 30], id: \.self) { d in Button("\(d) day\(d == 1 ? "" : "s")…") { recordDays = d } }
-                }
-            }
-            if !manager.latestUsage(of: app).isEmpty {
-                Button("Delete Usage Summaries", role: .destructive) { manager.deleteUsage(of: app) }
-            }
-        } label: {
-            Image(systemName: manager.recordings[app.id] != nil ? "chart.bar.fill" : "chart.bar")
-        }
-        .fixedSize()
-        .help("Record how \(app.name) uses its model, as numbers only, for a few days")
-        .confirmationDialog("Record \(app.name)'s usage for \(recordDays ?? 0) days?", isPresented: Binding(
-            get: { recordDays != nil }, set: { if !$0 { recordDays = nil } })) {
-            Button("Start Recording") { if let d = recordDays { manager.startRecording(app, days: d) } }
-            Button("Cancel", role: .cancel) { recordDays = nil }
-        } message: {
-            Text("""
-            Each AI request adds one line of numbers: the model, tokens in and out, how long it took, whether the \
-            model had to load, and the date (to the day). No prompts, answers, file names or titles. \
-            Recording stops by itself after \(recordDays ?? 0) days, even if this app isn't open; then the lines \
-            become one summary and are deleted. Only your user account can read them. \
-            Apps record only after they've been changed to support it.
-            """)
-        }
-    }
-
-    private var otherModels: [String] {
-        manager.mainModels.map(\.name).filter { $0 != app.currentModel }
-    }
-
-    /// Try the app's check with another installed model, or switch the app to it.
-    private var modelMenu: some View {
-        Menu {
-            Section("Uses \(app.currentModel ?? "no model")") {}
-            if otherModels.isEmpty {
-                Text("No other model is installed")
-            } else {
-                Section("Try with (runs its check, changes nothing)") {
-                    ForEach(otherModels, id: \.self) { m in
-                        Button(m) { manager.tryModel(m, for: app) }.disabled(app.check == nil)
-                    }
-                }
-                Section("Switch to") {
-                    ForEach(otherModels, id: \.self) { m in Button("\(m)…") { switchTo = m } }
-                }
-            }
-        } label: {
-            Text(app.currentModel ?? "Model")
-        }
-        .fixedSize()
-        .disabled(manager.job != nil)
-        .help("The model \(app.name) uses. Try another one with its check, or switch to it.")
-    }
-
-    private func trialRow(_ t: HistoryEvent) -> some View {
-        HStack(spacing: 6) {
-            resultIcon(t.result).font(.caption)
-            Text("Tried \(t.model ?? "?") \(t.at.formatted(date: .abbreviated, time: .shortened)): "
-                 + resultWord(t.result).lowercased() + (t.seconds.map { " in \(formatDuration($0))" } ?? "")
-                 + speedVersusCurrent(t))
-                .font(.caption).foregroundStyle(.secondary)
-            if let f = t.outputFile {
-                Button("Output") { NSWorkspace.shared.open(URL(fileURLWithPath: f)) }.controlSize(.mini)
-            }
-            if let m = t.model, ["passed", "warnings"].contains(t.result ?? "") {
-                Button("Switch…") { switchTo = m }.controlSize(.mini).disabled(manager.job != nil)
-            }
-        }
-    }
-
-    private func speedVersusCurrent(_ t: HistoryEvent) -> String {
-        guard let s = t.seconds, case .done(let e, _) = manager.status(of: app), let c = e.seconds, c > 0, s > 0 else { return "" }
-        let ratio = s / c
-        if ratio > 1.25 { return String(format: " (%.1f× slower than %@)", ratio, e.model ?? "now") }
-        if ratio < 0.8 { return String(format: " (%.1f× faster than %@)", 1 / ratio, e.model ?? "now") }
-        return ""
-    }
-
-    @ViewBuilder private var statusIcon: some View {
+    var body: some View {
         switch manager.status(of: app) {
-        case .never: Image(systemName: "circle.dashed").foregroundStyle(.secondary)
+        case .never: Image(systemName: "circle.dashed").foregroundStyle(.secondary).help("Not tested yet")
         case .running: ProgressView().controlSize(.small)
         case .done(let e, let stale):
-            if stale != nil { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange) }
-            else { resultIcon(e.result) }
-        }
-    }
-
-    @ViewBuilder private var statusText: some View {
-        switch manager.status(of: app) {
-        case .never:
-            Text(app.check == nil ? "No check registered" : "Not tested yet").foregroundStyle(.secondary)
-        case .running:
-            Text("Testing now…").foregroundStyle(.secondary)
-        case .done(let e, let stale):
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(resultWord(e.result)) \(e.at.formatted(date: .abbreviated, time: .shortened))\(durationText(e))")
-                    .foregroundStyle(stale == nil ? .primary : .secondary)
-                if let s = e.summary { Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                if let m = e.metrics { Text(metricsLine(m, before: manager.previousTest(of: app, before: e)?.metrics))
-                    .font(.caption).foregroundStyle(.secondary) }
-                if let stale { Text("Needs a new test: \(stale).").font(.caption).foregroundStyle(.orange) }
+            if stale != nil {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).help("Needs a new test")
+            } else {
+                resultIcon(e.result).help(resultWord(e.result))
             }
         }
     }
+}
 
-    private func durationText(_ e: HistoryEvent) -> String {
-        guard let s = e.seconds else { return "" }
-        var text = " · took \(formatDuration(s))"
-        if let prev = manager.previousTest(of: app, before: e), let p = prev.seconds, p > 0 {
-            let ratio = s / p
-            if ratio > 1.25 { text += String(format: " (%.1f× slower than before)", ratio) }
-            else if ratio < 0.8 { text += String(format: " (%.1f× faster than before)", 1 / ratio) }
-        }
-        return text
+func shortStatus(_ status: TestStatus, hasCheck: Bool) -> String {
+    switch status {
+    case .never: return hasCheck ? "Not tested yet" : "No check registered"
+    case .running: return "Testing now…"
+    case .done(let e, let stale):
+        let when = e.at.formatted(date: .abbreviated, time: .shortened)
+        return stale == nil ? "\(resultWord(e.result)) \(when)" : "Needs a new test (last: \(resultWord(e.result).lowercased()) \(when))"
     }
 }
 
@@ -506,20 +444,6 @@ func metricsLine(_ m: CheckMetrics, before: CheckMetrics?) -> String {
     return text
 }
 
-struct RegistryFooter: View {
-    var body: some View {
-        HStack {
-            Text("Apps register in apps.json. Edit it to add an app; the window picks up changes within 20 seconds.")
-                .font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Button("Show apps.json") { NSWorkspace.shared.activateFileViewerSelecting([Paths.registry]) }
-                .controlSize(.small)
-        }
-    }
-}
-
-// MARK: - Shared bits
-
 func resultWord(_ r: String?) -> String {
     switch r {
     case "passed": return "Passed"
@@ -531,10 +455,11 @@ func resultWord(_ r: String?) -> String {
     }
 }
 
+/// A different symbol for each result, not only a different colour.
 @ViewBuilder func resultIcon(_ r: String?) -> some View {
     switch r {
     case "passed": Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-    case "warnings": Image(systemName: "checkmark.circle.fill").foregroundStyle(.yellow)
+    case "warnings": Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
     case "failed": Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
     default: Image(systemName: "minus.circle").foregroundStyle(.secondary)
     }
@@ -542,4 +467,8 @@ func resultWord(_ r: String?) -> String {
 
 func formatDuration(_ s: Double) -> String {
     s < 60 ? "\(Int(s.rounded()))s" : "\(Int(s) / 60)m \(Int(s) % 60)s"
+}
+
+func tokens(_ n: Int) -> String {
+    n >= 1000 ? String(format: "%.1fk", Double(n) / 1000).replacingOccurrences(of: ".0k", with: "k") : "\(n)"
 }

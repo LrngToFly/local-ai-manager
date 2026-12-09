@@ -2,43 +2,81 @@
 
 A small Mac app (window and menu bar icon) for the local AI models on this Mac and the apps that use them.
 
-- **Models and Apps**: each installed model, whether it's in memory, whether ollama.com has a newer version,
-  and under it every registered app that uses it with its last test result. An app is flagged when the
-  model or Ollama changed since its last test.
-- **Update…**: keeps the current version as `<model>-prev` (shares files, almost no extra space), downloads
-  the new version, then runs each app's AI check one after another. **Go Back…** restores the backup and
-  re-tests. **Update Ollama…** runs `brew upgrade ollama`, restarts the service and re-tests every app.
-- **Choosing an app's model**: each app's model menu can **try** another installed model (runs the app's
-  check with `LOCAL_AI_MODEL` set, changes nothing) or **switch** the app to it (writes `model` in the app's
-  entry in `apps.json`). Apps read their model from there before their work, so neither needs a rebuild.
-- **Usage recording** (off unless you turn it on): each app's chart menu records how it uses its model for
-  1–30 days, as numbers only (tokens in and out, speed, whether the model had to load, the day). When the
-  time is up, even if the manager wasn't open, the lines become one summary per model and are deleted. The
-  summary shows typical and largest input against the context size, speed, and how often the model loaded.
-- **Memory**: at the top of Models and Apps, which models are in memory, how much of the Mac they take,
-  when Ollama will free each one, and which registered apps are set to use it. It warns about two copies of
-  the same model loaded under different names, and about high memory pressure. View only: the manager never
-  unloads a model, because another app may need it.
-- **Usage tab**: charts from recorded usage: tokens per day per app, how close the largest request came to
+The window has a sidebar: **Models**, **Usage**, **History**, and a page for each registered app.
+
+- **Models**: at the top, **Memory** (below). Then each installed model, whether it's in memory, whether
+  ollama.com has a newer version (with a link to its page), and every registered app that uses it with its last
+  test result. An app is flagged when the model or Ollama changed since its last test. Problems with `apps.json`
+  show here too: a file that isn't valid JSON (the window keeps showing the last good list) and entries that
+  were left out, with the reason.
+- **An app's page**: its folder, check command and notes; anything in its entry that needs a look (a chosen
+  model that isn't in its list, a model that isn't installed, no check, a missing folder, an id that isn't
+  lowercase with dashes); its last check with its summary, whether the output named the model it was asked to
+  use, and what the Mac was doing meanwhile; the other models tried; a chart of how long its checks took per
+  model; its recorded usage as a table; and its recent checks.
+- **Check output** opens in the window: search it, copy it, or compare it with the run before (lines that
+  differ only in numbers count as unchanged). The newest 20 outputs per app are kept in `test-output/`.
+- **Update…**: downloads the new version while the current one is held under `<model>-updating`. Only if the
+  version really changed does the old one become `<model>-prev` (shares files, almost no extra space), so an
+  update that finds nothing new never replaces an older backup. Then each app's AI check runs one after another.
+  **Go Back…** restores the backup and re-tests. **Update Ollama…** runs `brew upgrade ollama`, restarts the
+  service and re-tests every app; a "What's new" link opens Ollama's release notes.
+- **Choosing an app's model**: the model menu on an app's page can **try** another installed model (runs the
+  app's check with `LOCAL_AI_MODEL` set, changes nothing), **switch** the app to it (writes `model` in the app's
+  entry in `apps.json` and adds the model to its `models` list, keeping its own default first), or go back to
+  **its default** (removes `model`). Only that entry changes; any other field in the file is kept as it was.
+  Apps read their model from there before their work, so none of this needs a rebuild.
+- **Did the check use that model?** After a check passes, the manager looks for the model's name in its output.
+  If it names another installed model instead, the check fails (the app probably doesn't read
+  `LOCAL_AI_MODEL`). If it names none, it counts as passed with warnings.
+- **Usage recording** (off unless you turn it on): an app's page records how it uses its model for 1–30 days,
+  as numbers only (tokens in and out, speed, whether the model had to load, the day). When the time is up, even
+  if the manager wasn't open, the lines become one summary per model and are deleted. The manager checks every
+  recorded line: a field that isn't allowed (a title, a URL) or a day with a time in it is shown in red with a
+  notification, and you can delete the lines without a summary.
+- **Memory**: which models are in memory, how much of the Mac they take, when Ollama will free each one, and
+  which registered apps are set to use it. It warns about two copies of the same model loaded under different
+  names, and about high memory pressure. View only: the manager never unloads a model, because another app may
+  need it.
+- **Usage**: charts from recorded usage: tokens per day per app, how close the largest single request came to
   the context size, and answer speed. Finished recordings keep one total per day (numbers only).
 - **History**: every model and Ollama version seen, including changes made outside the app (an `ollama pull`
   in Terminal is noticed and logged), and every test run with the versions it ran against and its full output.
-- Checks ollama.com and Homebrew for updates every 6 hours and sends one notification per new version.
+- **Test Apps That Need It** (sidebar, menu bar, ⇧⌘T) runs the checks of apps never tested or out of date.
+  ⌘T tests every app, ⌘. stops, ⌘R refreshes.
+- **Re-test while you're away** (Settings or the menu bar, off by default): when an app's test is out of date
+  because its model or Ollama changed, the manager runs its check itself once the screen is locked or the Mac
+  has been idle for 10 minutes, if memory pressure is normal and nothing else runs; each app at most once every
+  6 hours, at background priority. You get a notification with the results.
+- **Notifications**: one per new model or Ollama version (checked every 6 hours), when checks finish while the
+  window isn't in front (naming any that failed), and when an app records more than numbers.
+- **Menu bar**: Ollama's version, the models and which are in memory, a running job with **Stop**, each app's
+  status (click to open its page), updates, Test Apps That Need It, and the two settings.
 
 While a check runs, the manager samples the Mac every 3 seconds (memory pressure, swap, the models in
 memory from `/api/ps`, GPU busy %) and logs the totals with the test, so a slowdown after an update can be
 told apart from a memory shortage. These are cheap read-only readings; the Neural Engine has no public
 reading, so it isn't shown.
 
-Nothing changes without you confirming it. The app never sends prompts itself, so it never loads a model or
-changes how long Ollama keeps one in memory; the apps' own checks do that and leave memory as they found it.
+A check runs in its own process group. **Stop** (and the 45-minute limit) sends SIGTERM to everything the
+check started, not only the shell, and SIGKILL 5 seconds later if anything is left. Processes a check leaves
+running after it exits are stopped too, and the result says so.
+
+Nothing changes without you confirming it, except re-testing while you're away if you turn it on. The app
+never sends prompts itself, so it never loads a model or changes how long Ollama keeps one in memory; the
+apps' own checks do that and leave memory as they found it.
 
 ## Build and run
 
 ```bash
 scripts/build-app.sh             # builds the app in ~/Library/Caches/LocalAIManager-build/app
 scripts/build-app.sh release --install   # also copies it to /Applications
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test   # the tests (they need Xcode's toolchain)
 ```
+
+The tests set `LOCAL_AI_MANAGER_APPS` to a temporary folder, so they never touch your real files. The manager
+reads that variable the same way the apps do: point it at another `apps.json` and the log, check output and
+usage files move next to it (handy for trying a build on a copy of your data).
 
 ## Files
 
@@ -48,8 +86,8 @@ In `~/Library/Application Support/Local AI Manager/`:
 | --- | --- |
 | `apps.json` | The registry. One entry per app: `id`, `name`, `folder`, `models`, `model` (the chosen one, optional), `check`, `background`, `notes`. |
 | `history.jsonl` | The log, one event per line. |
-| `test-output/` | Full output of every check and Ollama upgrade. |
-| `usage/` | Usage recording, readable by you only: `<app>.capture.json` (on until a date), `<app>.jsonl` (one line of numbers per request while on), `summaries.json` (what's kept). |
+| `test-output/` | Full output of every check and Ollama upgrade; the newest 20 per app are kept. |
+| `usage/` | Usage recording, readable by you only: `<app>.capture.json` (on until a date), `<app>.jsonl` (one line of numbers per request while on), `<app>.ending.jsonl` (briefly, while a recording is summarized), `summaries.json` (what's kept; a damaged one is set aside as `summaries.damaged-….json`, not overwritten). |
 
 An app picks its model in this order: the `LOCAL_AI_MODEL` environment variable, then `model` in its
 entry here, then its own default. It never writes `apps.json`.
@@ -61,7 +99,8 @@ model to test: exit code 0 means passed. Output with
 ## Adding an app
 
 An app that uses a local model registers itself by adding one entry to `apps.json` (in the folder above).
-The window picks up changes within 20 seconds. Keep the file valid JSON.
+The window picks up changes within 20 seconds. Keep the file valid JSON: an entry that can't be read is
+left out (the window says which and why), and a file that isn't valid JSON is ignored until it's fixed.
 
 ```json
 {
@@ -85,9 +124,12 @@ The window picks up changes within 20 seconds. Keep the file valid JSON.
 | `name` | What the window shows. |
 | `folder` | The app's project folder. The check runs here. `~` works. |
 | `models` | Exact names from `ollama list`. Every model the app can use, with its default first. The manager uses this to know which apps to test when a model updates. |
-| `model` | Optional. The model chosen in the manager. The manager writes it; the app and you don't need to. |
+| `model` | Optional. The model chosen in the manager. The manager writes it (and removes it for "use its default"); the app and you don't need to. |
 | `check` | The shell command for the app's live AI check (below). Without it the app is listed but can't be tested. |
 | `background` | `true` if the app uses the model on its own, without you. |
+| `notes` | Optional free text, shown on the app's page. |
+
+The manager keeps any other field you add.
 
 ### What an app must do
 
@@ -111,15 +153,20 @@ run yourself in Terminal (for example `pnpm ai-check`). It should:
 
 - run the app's **real prompts** on **made-up sample data**, not your own files;
 - confirm a **long prompt reaches the model whole** (the `num_ctx` test), since that is what breaks silently;
-- **print the model it used and where the choice came from** (`LOCAL_AI_MODEL`, the entry, or its default);
+- **print the model it used and where the choice came from** (`LOCAL_AI_MODEL`, the entry, or its default).
+  The manager checks this: output that names another installed model fails, output that names none passes
+  with warnings;
 - compare speed only with earlier checks **of the same model**;
 - leave the model loaded or unloaded as it found it;
-- set `LOCAL_AI_USAGE=off` so test data isn't recorded as usage;
+- set `LOCAL_AI_USAGE=off` so test data isn't recorded as usage (the manager sets it too when it runs the check,
+  but the check should also set it, for when you run it yourself);
+- clean up when it gets SIGTERM (Stop sends it to every process the check started), and leave nothing running
+  after it exits;
 - **exit 0 if everything works, non-zero if not.** Print `N warnings` or lines starting with `WARN` for
   things that work but need a look. The last line that mentions passing or failing becomes the summary.
 
-The manager runs it with `LOCAL_AI_MODEL` set: to the app's chosen model for a normal test, or to another
-installed model for **Try with…**. Give the app's own unit tests a missing `LOCAL_AI_MANAGER_APPS` file and no
+The manager runs it with `LOCAL_AI_MODEL` set (to the app's chosen model for a normal test, or to another
+installed model for **Try with…**) and `LOCAL_AI_USAGE=off`. Give the app's own unit tests a missing `LOCAL_AI_MANAGER_APPS` file and no
 `LOCAL_AI_MODEL`, so they don't depend on what's chosen on this Mac. Output is saved in `test-output/`, and each
 result is logged with the model and Ollama versions it ran against, so the window can tell when a test is stale.
 
@@ -136,7 +183,8 @@ appends one line to `usage/<id>.jsonl`:
 
 `day` is the local date with no time. The numbers come from Ollama's reply (`prompt_eval_count`,
 `eval_count`, `total_duration`, `load_duration`, and `eval_count / eval_duration`; `tokensPerSecond` is
-`null` if unknown). **Never record prompts, replies, file names, titles, URLs or exact times.** Create the file
+`null` if unknown). **Never record prompts, replies, file names, titles, URLs or exact times.** A line may have
+only these fields; the manager flags any other field, a `day` with a time in it, or a value that isn't a number. Create the file
 readable by you only (mode 600), append one line at a time, and ignore any error: recording must never fail
 or slow the AI work. Live checks and tests on made-up data don't record. Apps only append; the manager ends
 recording, keeps the summary and deletes the lines, so apps never read, summarize or delete them.

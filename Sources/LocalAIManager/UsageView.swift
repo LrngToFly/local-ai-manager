@@ -91,7 +91,7 @@ struct UsageView: View {
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("No usage recorded yet").font(.headline)
-            Text("Turn on recording for an app with its chart menu (Models and Apps tab) and pick a number of days. "
+            Text("Turn on recording on an app's page (Record Usage) and pick a number of days. "
                  + "The charts fill in with tokens per day, how close requests come to the context size, and speed.")
                 .foregroundStyle(.secondary)
         }
@@ -106,6 +106,12 @@ struct UsageView: View {
                     .foregroundStyle(by: .value("App", p.app))
             }
             .chartYAxis { AxisMarks(position: .leading) }
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .day)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true)
+                }
+            }
             .frame(height: 200)
         }
     }
@@ -113,7 +119,7 @@ struct UsageView: View {
     private var contextHeadroom: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("How full the context got").font(.headline)
-            Text("The largest request (input plus answer) against the context size sent. Near 100% means longer inputs would be cut short.")
+            Text("The largest single request (input plus answer) against the context size sent. Near 100% means longer inputs would be cut short.")
                 .font(.caption).foregroundStyle(.secondary)
             Chart(contextPoints) { p in
                 BarMark(x: .value("Share", min(p.share, 1.2)), y: .value("App", p.label))

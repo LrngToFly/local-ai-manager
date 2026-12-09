@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import UserNotifications
 
@@ -18,6 +19,12 @@ enum TestStatus: Equatable {
     case done(HistoryEvent, staleBecause: String?)
 }
 
+/// Usage recording that's on for an app.
+struct Recording {
+    var capture: Capture
+    var count: Int
+}
+
 @MainActor
 final class Manager: ObservableObject {
     @Published private(set) var reachable = false
@@ -26,7 +33,10 @@ final class Manager: ObservableObject {
     @Published private(set) var models: [InstalledModel] = []
     @Published private(set) var loaded: [LoadedModel] = []
     @Published private(set) var apps: [RegisteredApp] = []
+    /// Why apps.json can't be read at all (the window then shows the last list it could read).
     @Published private(set) var registryError: String?
+    /// Entries of apps.json that were left out, and why.
+    @Published private(set) var registrySkipped: [String] = []
     @Published private(set) var history: [HistoryEvent] = []
     @Published private(set) var remote: [String: RemoteStatus] = [:]
     @Published private(set) var lastUpdateCheck: Date?
@@ -34,32 +44,48 @@ final class Manager: ObservableObject {
     @Published private(set) var job: Job?
     @Published private(set) var runningAppId: String?
     @Published var message: String?
-    /// Usage recording that's on, per app id, with the number of requests recorded so far.
-    @Published private(set) var recordings: [String: (capture: Capture, count: Int)] = [:]
+    /// Usage recording that's on, per app id.
+    @Published private(set) var recordings: [String: Recording] = [:]
     @Published private(set) var usageSummaries: [UsageSummary] = []
     /// Tokens per day from recordings still running, per app id (they join the summaries when recording ends).
     @Published private(set) var liveDaily: [String: [DailyUsage]] = [:]
+    /// Recorded lines that hold something they shouldn't, per app id.
+    @Published private(set) var usageProblems: [String: [String]] = [:]
     @Published private(set) var memoryPressure = MemoryPressure.Level.normal
     @Published private(set) var swapUsed: Int64?
+    @Published private(set) var outputsSize: (files: Int, bytes: Int64) = (0, 0)
+    /// Re-test apps whose model or Ollama changed, by itself, while you're away from the Mac.
+    @Published var autoRetest = UserDefaults.standard.bool(forKey: "autoRetest") {
+        didSet { UserDefaults.standard.set(autoRetest, forKey: "autoRetest") }
+    }
 
     private var runner: CheckRunner?
     private var cancelRequested = false
     private var started = false
+    private var historyStamp: String?
+    private var usageCache: [String: (stamp: String, count: Int, daily: [DailyUsage], problems: [String])] = [:]
+    private var notifiedUsageProblems: Set<String> = []
+    /// When each app was last re-tested by itself, so a check that can't run isn't retried all night.
+    private var autoTried: [String: Date] = [:]
 
     static let backupSuffix = "-prev"
+    /// The current version is held under this name while a new one downloads.
+    static let holdingSuffix = "-updating"
 
     // MARK: Start
 
     func start() {
         guard !started else { return }
         started = true
+        Outputs.prune()
         Task { await refresh() }
         Task { await checkForUpdates(notify: true) }
-        // Local status every 20 seconds (cheap: it only reads Ollama's lists).
+        // Local status every 20 seconds (cheap: it only reads Ollama's lists and files that changed).
         Task {
             while true {
                 try? await Task.sleep(for: .seconds(20))
                 await refresh()
+                retestWhileAwayIfDue()
             }
         }
         // ollama.com and Homebrew every 6 hours.
@@ -77,13 +103,15 @@ final class Manager: ObservableObject {
     // MARK: Reading the state
 
     func refresh() async {
-        let (registry, error) = Registry.load()
-        apps = registry.apps
-        registryError = error
-        history = History.load()
+        let read = Registry.load()
+        if let list = read.apps { apps = list }
+        registryError = read.fileError
+        registrySkipped = read.skipped
+        reloadHistory()
         refreshUsage()
         memoryPressure = MemoryPressure.level()
         swapUsed = SystemStats.swapUsed()
+        outputsSize = Outputs.size()
         do {
             let version = try await Ollama.version()
             let tags = try await Ollama.tags()
@@ -98,6 +126,19 @@ final class Manager: ObservableObject {
             reachable = false
             loaded = []
         }
+    }
+
+    /// Reads the log again, only if it changed.
+    private func reloadHistory(force: Bool = false) {
+        let stamp = Paths.stamp(Paths.history)
+        guard force || stamp != historyStamp || stamp == nil else { return }
+        historyStamp = stamp
+        history = History.load()
+    }
+
+    private func log(_ event: HistoryEvent) {
+        History.append(event)
+        reloadHistory(force: true)
     }
 
     /// The model versions and Ollama version the log last recorded.
@@ -146,36 +187,63 @@ final class Manager: ObservableObject {
         }
         guard !events.isEmpty else { return }
         events.forEach(History.append)
-        history = History.load()
+        reloadHistory(force: true)
     }
 
     // MARK: Usage recording
 
-    /// Ends recordings whose time is up (summarizing them), and counts what the others have recorded so far.
+    /// Ends recordings whose time is up (summarizing them), counts what the others have recorded so far,
+    /// and checks that recorded lines hold numbers only. Reads a lines file again only if it changed.
     private func refreshUsage() {
-        var now: [String: (capture: Capture, count: Int)] = [:]
+        var now: [String: Recording] = [:]
         var live: [String: [DailyUsage]] = [:]
+        var problems: [String: [String]] = [:]
+        let fm = FileManager.default
         for app in apps {
             let capture = Usage.capture(of: app.id)
-            let hasLines = FileManager.default.fileExists(atPath: Usage.linesFile(app.id).path)
+            let linesStamp = Paths.stamp(Usage.linesFile(app.id))
+            let ending = fm.fileExists(atPath: Usage.endingFile(app.id).path)
             if let capture, capture.until > Date() {
-                now[app.id] = (capture, Usage.lineCount(of: app.id))
-                live[app.id] = Usage.daily(Usage.lines(of: app.id))
-            } else if capture != nil || hasLines {
+                var cached = usageCache[app.id]
+                if cached?.stamp != (linesStamp ?? "none") {
+                    let text = (try? String(contentsOf: Usage.linesFile(app.id), encoding: .utf8)) ?? ""
+                    cached = (linesStamp ?? "none", Usage.lineCount(in: text), Usage.daily(Usage.lines(in: text)),
+                              Usage.problems(in: text))
+                    usageCache[app.id] = cached
+                }
+                now[app.id] = Recording(capture: capture, count: cached?.count ?? 0)
+                live[app.id] = cached?.daily ?? []
+                if let p = cached?.problems, !p.isEmpty { problems[app.id] = p }
+            } else if capture == nil && !ending && linesStamp != nil && recentlyFinished(app) {
+                // Lines an app added just after recording ended: recording is off, so they aren't kept.
+                Usage.deleteLines(of: app.id)
+            } else if capture != nil || linesStamp != nil || ending {
                 finishRecording(app, capture: capture)
             }
         }
         recordings = now
         liveDaily = live
+        usageProblems = problems
         usageSummaries = Usage.summaries()
+        for (id, p) in problems where !notifiedUsageProblems.contains(id) {
+            notifiedUsageProblems.insert(id)
+            let name = apps.first { $0.id == id }?.name ?? id
+            notify("\(name) recorded more than numbers",
+                   "Its usage lines hold something they shouldn't: \(p[0]) Open Local AI Manager to delete them.")
+        }
+    }
+
+    /// Recording ended for the app within the last hour.
+    private func recentlyFinished(_ app: RegisteredApp) -> Bool {
+        guard let e = history.last(where: { $0.kind == .usageRecording && $0.app == app.id }) else { return false }
+        return (e.summary ?? "").hasPrefix("Finished") && Date().timeIntervalSince(e.at) < 3600
     }
 
     func startRecording(_ app: RegisteredApp, days: Int) {
         do {
             try Usage.start(app.id, days: days)
-            History.append(HistoryEvent(kind: .usageRecording, by: "manager", app: app.id, appName: app.name,
-                                        summary: "Started recording usage for \(days) days."))
-            history = History.load()
+            log(HistoryEvent(kind: .usageRecording, by: "manager", app: app.id, appName: app.name,
+                             summary: "Started recording usage for \(days) day\(days == 1 ? "" : "s")."))
             refreshUsage()
         } catch {
             message = "Couldn't start recording for \(app.name): \(error.localizedDescription)"
@@ -188,16 +256,30 @@ final class Manager: ObservableObject {
         do {
             let made = try Usage.finish(app.id, appName: app.name, started: c?.started, ended: c?.until ?? Date())
             let n = made.reduce(0) { $0 + $1.requests }
-            History.append(HistoryEvent(kind: .usageRecording, by: "manager", app: app.id, appName: app.name,
-                                        summary: "Finished recording usage: \(n) request\(n == 1 ? "" : "s")"
-                                            + (made.isEmpty ? "." : " (summary kept, details deleted).")))
-            history = History.load()
+            log(HistoryEvent(kind: .usageRecording, by: "manager", app: app.id, appName: app.name,
+                             summary: "Finished recording usage: \(n) request\(n == 1 ? "" : "s")"
+                                 + (made.isEmpty ? ". If the app was in use, it may not support recording yet."
+                                                 : " (summary kept, details deleted).")))
         } catch {
             message = "Couldn't finish recording for \(app.name): \(error.localizedDescription)"
         }
         recordings[app.id] = nil
         liveDaily[app.id] = nil
+        usageCache[app.id] = nil
         usageSummaries = Usage.summaries()
+    }
+
+    /// Deletes recorded lines without keeping a summary, and stops recording.
+    func discardRecording(_ app: RegisteredApp) {
+        try? FileManager.default.removeItem(at: Usage.captureFile(app.id))
+        Usage.deleteLines(of: app.id)
+        log(HistoryEvent(kind: .usageRecording, by: "manager", app: app.id, appName: app.name,
+                         summary: "Finished recording usage: the recorded lines were deleted without a summary."))
+        recordings[app.id] = nil
+        liveDaily[app.id] = nil
+        usageCache[app.id] = nil
+        usageProblems[app.id] = nil
+        notifiedUsageProblems.remove(app.id)
     }
 
     func deleteUsage(of app: RegisteredApp) {
@@ -212,9 +294,12 @@ final class Manager: ObservableObject {
 
     // MARK: Derived
 
-    static func isBackup(_ name: String) -> Bool { name.hasSuffix(backupSuffix) }
+    static func isBackup(_ name: String) -> Bool { name.hasSuffix(backupSuffix) || name.hasSuffix(holdingSuffix) }
     static func backupName(of name: String) -> String {
         (name.contains(":") ? name : name + ":latest") + backupSuffix
+    }
+    static func holdingName(of name: String) -> String {
+        (name.contains(":") ? name : name + ":latest") + holdingSuffix
     }
 
     /// Installed models other than backups.
@@ -224,13 +309,21 @@ final class Manager: ObservableObject {
         models.first { $0.name == Self.backupName(of: model.name) }
     }
 
+    func app(_ id: String) -> RegisteredApp? { apps.first { $0.id == id } }
+
     func apps(using model: String) -> [RegisteredApp] {
-        apps.filter { $0.models.contains(model) }
+        apps.filter { $0.models.contains(model) || $0.model == model }
+    }
+
+    /// Things in an app's entry that need a look.
+    func problems(of app: RegisteredApp) -> [String] {
+        Registry.problems(of: app, installed: reachable ? models.map(\.name) : nil, folderExists: app.folderExists)
     }
 
     /// Apps that name a model that isn't installed.
     var appsWithMissingModels: [(RegisteredApp, [String])] {
-        apps.compactMap { app in
+        guard reachable else { return [] }
+        return apps.compactMap { app in
             let missing = app.models.filter { name in !models.contains { $0.name == name } }
             return missing.isEmpty ? nil : (app, missing)
         }
@@ -275,6 +368,22 @@ final class Manager: ObservableObject {
             ["passed", "warnings"].contains($0.result ?? "") }
     }
 
+    /// Every finished check of the app that took a known time, oldest first (trials included).
+    func checkTimes(of app: RegisteredApp) -> [HistoryEvent] {
+        history.filter { $0.kind == .test && $0.app == app.id && $0.seconds != nil && ["passed", "warnings"].contains($0.result ?? "") }
+    }
+
+    /// Every check of the app, newest first.
+    func tests(of app: RegisteredApp) -> [HistoryEvent] {
+        history.filter { $0.kind == .test && $0.app == app.id }.reversed()
+    }
+
+    /// The check that ran before this one for the same app and model, whose output can be compared.
+    func earlierOutput(before event: HistoryEvent) -> HistoryEvent? {
+        history.last { $0.kind == .test && $0.app == event.app && $0.model == event.model && $0.at < event.at &&
+            $0.outputFile.map { FileManager.default.fileExists(atPath: $0) } == true }
+    }
+
     private func staleReason(_ app: RegisteredApp, _ test: HistoryEvent) -> String? {
         var reasons: [String] = []
         if let tested = test.model, let now = app.currentModel, tested != now {
@@ -286,6 +395,26 @@ final class Manager: ObservableObject {
         }
         if let v = ollamaVersion, let tested = test.ollama, tested != v { reasons.append("Ollama was updated") }
         return reasons.isEmpty ? nil : reasons.joined(separator: " and ") + " since this test"
+    }
+
+    /// Apps with a check whose last test is out of date.
+    var staleApps: [RegisteredApp] {
+        apps.filter { app in
+            guard app.hasCheck, case .done(_, let stale) = status(of: app) else { return false }
+            return stale != nil
+        }
+    }
+
+    /// Apps worth testing now: out of date, or never tested.
+    var appsNeedingTest: [RegisteredApp] {
+        apps.filter { app in
+            guard app.hasCheck else { return false }
+            switch status(of: app) {
+            case .never: return true
+            case .done(_, let stale): return stale != nil
+            case .running: return false
+            }
+        }
     }
 
     /// The latest trial of each other installed model, newest first.
@@ -312,17 +441,30 @@ final class Manager: ObservableObject {
         return latest
     }
 
-    /// Things worth a look: updates, and apps that failed or weren't tested since a change.
-    var attentionCount: Int {
-        var n = updatesAvailable.count + (ollamaUpdate == nil ? 0 : 1)
-        for app in apps where app.check != nil {
-            switch status(of: app) {
-            case .never: n += 1
-            case .done(let e, let stale): if e.result == "failed" || stale != nil { n += 1 }
-            case .running: break
-            }
+    /// Whether an app needs a look: it failed, wasn't tested since a change, or recorded something it shouldn't.
+    func needsAttention(_ app: RegisteredApp) -> Bool {
+        if usageProblems[app.id] != nil { return true }
+        guard app.hasCheck else { return false }
+        switch status(of: app) {
+        case .never: return true
+        case .done(let e, let stale): return e.result == "failed" || stale != nil
+        case .running: return false
         }
-        return n
+    }
+
+    /// Things worth a look: updates, and apps that need one.
+    var attentionCount: Int {
+        updatesAvailable.count + (ollamaUpdate == nil ? 0 : 1) + apps.filter(needsAttention).count
+    }
+
+    // MARK: Notifications
+
+    private func notify(_ title: String, _ body: String) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 
     // MARK: Update checks
@@ -344,7 +486,6 @@ final class Manager: ObservableObject {
 
     /// One notification per new version, not one every six hours.
     private func notifyAboutUpdates() {
-        guard Bundle.main.bundleIdentifier != nil else { return }
         let defaults = UserDefaults.standard
         var told = Set(defaults.stringArray(forKey: "notifiedUpdates") ?? [])
         var lines: [String] = []
@@ -360,23 +501,17 @@ final class Manager: ObservableObject {
         }
         guard !lines.isEmpty else { return }
         defaults.set(Array(told), forKey: "notifiedUpdates")
-        let content = UNMutableNotificationContent()
-        content.title = "Local AI update available"
-        content.body = lines.joined(separator: " ") + " Open Local AI Manager to update and test your apps."
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        notify("Local AI update available", lines.joined(separator: " ") + " Open Local AI Manager to update and test your apps.")
     }
 
-    // MARK: Tests
+    // MARK: Jobs
 
-    func test(_ apps: [RegisteredApp], title: String, trialModel: String? = nil) {
-        guard job == nil else { return }
-        Task {
-            job = Job(title: title, canCancel: true)
-            cancelRequested = false
-            await performTests(apps, trialModel: trialModel)
-            job = nil
-            await refresh()
-        }
+    /// Starts a job, at once, so a second click can't start another before the first one shows.
+    private func begin(_ title: String, canCancel: Bool = false) -> Bool {
+        guard job == nil else { return false }
+        job = Job(title: title, canCancel: canCancel)
+        cancelRequested = false
+        return true
     }
 
     func cancelJob() {
@@ -385,43 +520,86 @@ final class Manager: ObservableObject {
         job?.detail = "Stopping…"
     }
 
+    // MARK: Tests
+
+    func test(_ apps: [RegisteredApp], title: String, trialModel: String? = nil, automatic: Bool = false) {
+        guard !apps.isEmpty, begin(title, canCancel: true) else { return }
+        Task {
+            await performTests(apps, trialModel: trialModel, automatic: automatic)
+            job = nil
+            await refresh()
+        }
+    }
+
+    func testAll() { test(apps.filter(\.hasCheck), title: "Checking every app") }
+
+    func testNeeded() { test(appsNeedingTest, title: "Checking apps that need a new test") }
+
     /// Runs the app's check with another installed model, without changing what the app uses.
     func tryModel(_ model: String, for app: RegisteredApp) {
         test([app], title: "Trying \(model) with \(app.name)", trialModel: model)
     }
 
+    /// Re-tests out-of-date apps by itself, when it's on and you're away from the Mac, memory is fine and
+    /// nothing else is running. Each app at most once every 6 hours, so one that can't run isn't retried all night.
+    private func retestWhileAwayIfDue() {
+        guard autoRetest, job == nil, reachable, MemoryPressure.level() == .normal, SystemStats.userAway() else { return }
+        let due = staleApps.filter { app in
+            app.folderExists && (autoTried[app.id].map { Date().timeIntervalSince($0) > 6 * 3600 } ?? true)
+        }
+        guard !due.isEmpty else { return }
+        due.forEach { autoTried[$0.id] = Date() }
+        test(due, title: "Re-testing apps while you're away", automatic: true)
+    }
+
     /// Switches the app to another model: apps read their entry in apps.json before their work.
-    /// Keeps `models` in step, and logs the change. Returns false if apps.json couldn't be changed.
+    /// The app's own default stays first in `models`. Returns false if apps.json couldn't be changed.
     @discardableResult
     func useModel(_ model: String, for app: RegisteredApp) -> Bool {
-        var (registry, error) = Registry.load()
-        guard error == nil, let i = registry.apps.firstIndex(where: { $0.id == app.id }) else {
-            message = "Couldn't switch \(app.name): " + (error ?? "it isn't in apps.json any more.")
+        changeModel(of: app, to: model)
+    }
+
+    /// Clears the manager's choice, so the app uses its own default again.
+    @discardableResult
+    func useDefault(for app: RegisteredApp) -> Bool {
+        changeModel(of: app, to: nil)
+    }
+
+    private func changeModel(of app: RegisteredApp, to model: String?) -> Bool {
+        let before = app.currentModel
+        do {
+            try Registry.edit(app.id) { entry in
+                if let model {
+                    let list = entry["models"] as? [String] ?? []
+                    entry["models"] = Registry.models(list, choosing: model)
+                    entry["model"] = model
+                } else {
+                    entry.removeValue(forKey: "model")
+                }
+            }
+        } catch {
+            message = "Couldn't switch \(app.name): \(error.localizedDescription)"
             return false
         }
-        let before = registry.apps[i].currentModel
-        guard before != model else { return true }
-        var list = registry.apps[i].models
-        if let before, let j = list.firstIndex(of: before) { list[j] = model } else { list.insert(model, at: 0) }
-        var seen = Set<String>()
-        registry.apps[i].models = list.filter { seen.insert($0).inserted }
-        registry.apps[i].model = model
-        registry.save()
-        History.append(HistoryEvent(kind: .modelChosen, model: model, from: before, to: model, by: "manager",
-                                    app: app.id, appName: app.name))
-        apps = registry.apps
-        history = History.load()
+        let read = Registry.load()
+        if let list = read.apps { apps = list }
+        let after = self.app(app.id)?.currentModel
+        if before != after {
+            log(HistoryEvent(kind: .modelChosen, model: after, from: before, to: after, by: "manager",
+                             app: app.id, appName: app.name,
+                             summary: model == nil ? "Back to the app's own default." : nil))
+        }
         return true
     }
 
     /// Runs each app's check, one after another, and logs every result. Each check gets the model to use
     /// in LOCAL_AI_MODEL: the app's chosen model, or `trialModel` to try another one.
-    private func performTests(_ list: [RegisteredApp], trialModel: String? = nil) async {
+    private func performTests(_ list: [RegisteredApp], trialModel: String? = nil, automatic: Bool = false) async {
         if MemoryPressure.level() == .critical {
             message = "The Mac is short of memory right now, so the checks didn't start. Close something heavy and try again."
             return
         }
-        var summary: [String] = []
+        var results: [(RegisteredApp, HistoryEvent)] = []
         for (i, app) in list.enumerated() {
             if cancelRequested { break }
             job?.detail = "Checking \(app.name) (\(i + 1) of \(list.count))"
@@ -433,15 +611,16 @@ final class Manager: ObservableObject {
                 models.first { $0.name == name }.map { (name, $0.shortDigest) }
             })
             var event = HistoryEvent(kind: .test, model: model, app: app.id, appName: app.name, digests: digests,
-                                     ollama: ollamaVersion, trial: trialModel == nil ? nil : true)
+                                     ollama: ollamaVersion, trial: trialModel == nil ? nil : true,
+                                     automatic: automatic ? true : nil)
 
-            guard let command = app.check, !command.trimmingCharacters(in: .whitespaces).isEmpty else {
+            guard let command = app.check, app.hasCheck else {
                 event.result = "skipped"; event.summary = "No check command is registered for this app."
-                History.append(event); summary.append("\(app.name): skipped"); continue
+                log(event); results.append((app, event)); continue
             }
             guard app.folderExists else {
                 event.result = "skipped"; event.summary = "Its folder wasn't found (\(app.folder)). Is its drive connected?"
-                History.append(event); summary.append("\(app.name): skipped"); continue
+                log(event); results.append((app, event)); continue
             }
 
             let stamp = Self.fileStamp.string(from: Date())
@@ -451,8 +630,11 @@ final class Manager: ObservableObject {
             runningAppId = app.id
             let sampler = MetricsSampler()
             sampler.start()
-            let outcome = await r.run(command, in: app.folderURL, outputFile: file,
-                                      environment: model.map { ["LOCAL_AI_MODEL": $0] } ?? [:]) { text in
+            // The check's test data must never count as the app's usage, even if the check forgets to say so.
+            var env = ["LOCAL_AI_USAGE": "off"]
+            if let model { env["LOCAL_AI_MODEL"] = model }
+            let outcome = await r.run(command, in: app.folderURL, outputFile: file, environment: env,
+                                      background: automatic) { text in
                 Task { @MainActor in self.job?.output = text }
             }
             runner = nil
@@ -472,12 +654,33 @@ final class Manager: ObservableObject {
                 event.result = "failed"
                 event.summary = Self.summaryLine(outcome.output) ?? "The check exited with code \(outcome.exitCode)."
             }
-            History.append(event)
-            history = History.load()
-            summary.append("\(app.name)\(trialModel.map { " with \($0)" } ?? ""): \(event.result ?? "?")")
+            if let model, event.result == "passed" || event.result == "warnings" {
+                let (report, seen) = Self.modelReport(outcome.output, requested: model, installed: models.map(\.name))
+                event.modelReport = report
+                event.reportedModel = seen
+                if report == "other", let seen {
+                    event.result = "failed"
+                    event.summary = "It used \(seen), not \(model): the app may not read LOCAL_AI_MODEL."
+                } else if report == "missing" {
+                    event.result = "warnings"
+                }
+            }
+            if outcome.leftovers {
+                event.summary = (event.summary.map { $0 + " " } ?? "") + "(It left processes running; they were stopped.)"
+            }
+            log(event)
+            results.append((app, event))
         }
         job?.fraction = 1
-        if !summary.isEmpty { message = "Checks finished. " + summary.joined(separator: "; ") + "." }
+        Outputs.prune()
+        guard !results.isEmpty else { return }
+        let lines = results.map { app, e in "\(app.name)\(trialModel.map { " with \($0)" } ?? ""): \(resultWord(e.result).lowercased())" }
+        message = "Checks finished. " + lines.joined(separator: "; ") + "."
+        if !NSApp.isActive || automatic {
+            let failed = results.filter { $0.1.result == "failed" }
+            notify(failed.isEmpty ? "Checks finished" : "\(failed.map(\.0.name).joined(separator: ", ")) failed its check",
+                   lines.joined(separator: "; ") + ".")
+        }
     }
 
     static let fileStamp: DateFormatter = {
@@ -498,47 +701,84 @@ final class Manager: ObservableObject {
         return best.map { String($0.prefix(200)) }
     }
 
+    /// Whether the check's output names the model it was asked to use: "matched", "other" (it names another
+    /// installed model and not this one, with that model) or "missing" (it names none).
+    static func modelReport(_ output: String, requested: String, installed: [String]) -> (String, String?) {
+        func mentions(_ name: String) -> Bool {
+            let names = name.hasSuffix(":latest") ? [name, String(name.dropLast(7))] : [name]
+            return names.contains { n in
+                var from = output.startIndex
+                while let r = output.range(of: n, range: from..<output.endIndex) {
+                    let before = r.lowerBound == output.startIndex ? nil : output[output.index(before: r.lowerBound)]
+                    let after = r.upperBound == output.endIndex ? nil : output[r.upperBound]
+                    if isEdge(before) && isEdge(after) { return true }
+                    from = r.upperBound
+                }
+                return false
+            }
+        }
+        func isEdge(_ c: Character?) -> Bool {
+            guard let c else { return true }
+            return !(c.isLetter || c.isNumber || "._:-/".contains(c))
+        }
+        if mentions(requested) { return ("matched", requested) }
+        if let other = installed.filter({ $0 != requested }).sorted(by: { $0.count > $1.count }).first(where: mentions) {
+            return ("other", other)
+        }
+        return ("missing", nil)
+    }
+
     // MARK: Update and roll back
 
-    /// Keeps the current version as a backup, downloads the new one, then checks every app that uses it.
+    /// Holds the current version under a temporary name, downloads the new one, and only if it really changed
+    /// keeps the old one as the backup (so an update that finds nothing new never replaces an older backup).
+    /// Then checks every app that uses the model.
     func update(_ model: InstalledModel) {
-        guard job == nil else { return }
+        guard begin("Updating \(model.name)") else { return }
         Task {
-            cancelRequested = false
-            job = Job(title: "Updating \(model.name)")
             let backup = Self.backupName(of: model.name)
+            let holding = Self.holdingName(of: model.name)
             do {
-                job?.detail = "Keeping the current version as \(backup)"
-                try await Ollama.copy(from: model.name, to: backup)
-                History.append(HistoryEvent(kind: .backupMade, model: backup, to: model.shortDigest, by: "manager",
-                                            summary: "Kept the version of \(model.name) before the update."))
-
+                job?.detail = "Holding on to the current version"
+                try await Ollama.copy(from: model.name, to: holding)
                 job?.detail = "Downloading"
-                try await Ollama.pull(model.name) { status, fraction in
-                    Task { @MainActor in
-                        self.job?.detail = status.capitalizedFirst
-                        self.job?.fraction = fraction
+                do {
+                    try await Ollama.pull(model.name) { status, fraction in
+                        Task { @MainActor in
+                            self.job?.detail = status.capitalizedFirst
+                            self.job?.fraction = fraction
+                        }
                     }
+                } catch {
+                    try? await Ollama.delete(holding)
+                    throw error
                 }
                 let after = try await Ollama.tags().first { $0.name == model.name }
                 let newDigest = after?.shortDigest ?? "?"
                 if newDigest == model.shortDigest {
+                    try? await Ollama.delete(holding)
                     message = "\(model.name) was already the newest version."
+                    remote[model.name] = .upToDate
                     job = nil
                     await refresh()
-                    remote[model.name] = .upToDate
                     return
                 }
-                History.append(HistoryEvent(kind: .modelChanged, model: model.name, from: model.shortDigest, to: newDigest,
-                                            by: "manager", ollama: ollamaVersion))
+                job?.detail = "Keeping the previous version as \(backup)"
+                job?.fraction = nil
+                try await Ollama.copy(from: holding, to: backup)
+                try? await Ollama.delete(holding)
+                log(HistoryEvent(kind: .backupMade, model: backup, to: model.shortDigest, by: "manager",
+                                 summary: "Kept the version of \(model.name) before the update."))
+                log(HistoryEvent(kind: .modelChanged, model: model.name, from: model.shortDigest, to: newDigest,
+                                 by: "manager", ollama: ollamaVersion))
                 remote[model.name] = .upToDate
                 await refresh()
                 job?.title = "Checking apps after updating \(model.name)"
                 job?.canCancel = true
                 await performTests(apps(using: model.name))
             } catch {
-                History.append(HistoryEvent(kind: .updateFailed, model: model.name, from: model.shortDigest, by: "manager",
-                                            summary: error.localizedDescription))
+                log(HistoryEvent(kind: .updateFailed, model: model.name, from: model.shortDigest, by: "manager",
+                                 summary: error.localizedDescription))
                 message = "The update of \(model.name) didn't finish: \(error.localizedDescription)"
             }
             job = nil
@@ -548,14 +788,12 @@ final class Manager: ObservableObject {
 
     /// Puts the backup back under the model's own name, then checks every app that uses it.
     func rollBack(_ model: InstalledModel) {
-        guard job == nil, let backup = backup(of: model) else { return }
+        guard let backup = backup(of: model), begin("Going back to the previous \(model.name)") else { return }
         Task {
-            cancelRequested = false
-            job = Job(title: "Going back to the previous \(model.name)")
             do {
                 try await Ollama.copy(from: backup.name, to: model.name)
-                History.append(HistoryEvent(kind: .rolledBack, model: model.name, from: model.shortDigest, to: backup.shortDigest,
-                                            by: "manager", summary: "Restored from \(backup.name)."))
+                log(HistoryEvent(kind: .rolledBack, model: model.name, from: model.shortDigest, to: backup.shortDigest,
+                                 by: "manager", summary: "Restored from \(backup.name)."))
                 await refresh()
                 job?.title = "Checking apps after going back"
                 job?.canCancel = true
@@ -571,11 +809,9 @@ final class Manager: ObservableObject {
     /// `brew upgrade ollama`, then restarts the shared server so the new version runs, then checks every app.
     /// Homebrew can't easily go back to an older Ollama, so the confirmation says so.
     func updateOllama() {
-        guard job == nil else { return }
+        guard begin("Updating Ollama") else { return }
         Task {
-            cancelRequested = false
             let before = ollamaVersion
-            job = Job(title: "Updating Ollama")
             job?.detail = "brew upgrade ollama, then brew services restart ollama"
             let file = Paths.testOutput.appendingPathComponent("ollama-upgrade-\(Self.fileStamp.string(from: Date())).txt")
             let r = CheckRunner()
@@ -590,13 +826,13 @@ final class Manager: ObservableObject {
                 try? await Task.sleep(for: .seconds(2))
             }
             if outcome.exitCode != 0 || after == nil {
-                History.append(HistoryEvent(kind: .updateFailed, from: before, by: "manager",
-                                            summary: "Ollama upgrade: " + (Self.summaryLine(outcome.output) ?? "exit code \(outcome.exitCode)"),
-                                            outputFile: file.path))
+                log(HistoryEvent(kind: .updateFailed, from: before, by: "manager",
+                                 summary: "Ollama upgrade: " + (Self.summaryLine(outcome.output) ?? "exit code \(outcome.exitCode)"),
+                                 outputFile: file.path))
                 message = after == nil ? "Ollama didn't come back after the upgrade. Try: brew services restart ollama"
                                        : "The Ollama upgrade didn't finish. See the log for its output."
             } else if after != before {
-                History.append(HistoryEvent(kind: .ollamaChanged, from: before, to: after, by: "manager", outputFile: file.path))
+                log(HistoryEvent(kind: .ollamaChanged, from: before, to: after, by: "manager", outputFile: file.path))
                 await refresh()
                 job?.title = "Checking apps after updating Ollama"
                 job?.canCancel = true
@@ -611,12 +847,11 @@ final class Manager: ObservableObject {
     }
 
     func removeBackup(_ backup: InstalledModel) {
-        guard job == nil else { return }
+        guard begin("Removing \(backup.name)") else { return }
         Task {
-            job = Job(title: "Removing \(backup.name)")
             do {
                 try await Ollama.delete(backup.name)
-                History.append(HistoryEvent(kind: .backupRemoved, model: backup.name, from: backup.shortDigest, by: "manager"))
+                log(HistoryEvent(kind: .backupRemoved, model: backup.name, from: backup.shortDigest, by: "manager"))
             } catch {
                 message = "Couldn't remove \(backup.name): \(error.localizedDescription)"
             }

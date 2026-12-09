@@ -31,6 +31,8 @@ struct HistoryView: View {
                 }
                 .frame(width: 340)
                 Spacer()
+                Text("Check output: \(manager.outputsSize.files) files, \(bytes(manager.outputsSize.bytes)) (the newest \(Outputs.keepPerApp) per app are kept)")
+                    .font(.caption).foregroundStyle(.secondary)
                 Button("Show Log File") { NSWorkspace.shared.activateFileViewerSelecting([Paths.history]) }
             }
             .padding(12)
@@ -53,6 +55,8 @@ struct HistoryView: View {
 }
 
 struct HistoryRow: View {
+    @EnvironmentObject var manager: Manager
+    @EnvironmentObject var nav: Navigation
     let event: HistoryEvent
 
     var body: some View {
@@ -64,7 +68,11 @@ struct HistoryRow: View {
             }
             Spacer()
             if let file = event.outputFile, FileManager.default.fileExists(atPath: file) {
-                Button("Output") { NSWorkspace.shared.open(URL(fileURLWithPath: file)) }.controlSize(.small)
+                Button("Output") {
+                    if event.kind == .test { nav.showOutput(of: event, manager: manager) }
+                    else { nav.output = OutputRequest(title: title, path: file) }
+                }
+                .controlSize(.small)
             }
             Text(event.at.formatted(date: .omitted, time: .shortened))
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -96,11 +104,14 @@ struct HistoryRow: View {
         case .usageRecording:
             return "\(event.appName ?? event.app ?? "?"): " + (event.summary ?? "usage recording")
         case .modelChosen:
-            return "\(event.appName ?? event.app ?? "?") switched to \(event.to ?? "?")" + (event.from.map { " (was \($0))" } ?? "")
+            let to = event.to ?? "?"
+            let how = event.summary == nil ? "switched to \(to)" : "went back to its default, \(to)"
+            return "\(event.appName ?? event.app ?? "?") \(how)" + (event.from.map { " (was \($0))" } ?? "")
         case .test:
             let tried = event.trial == true ? " tried \(m)," : ""
             var s = "\(event.appName ?? event.app ?? "?"):\(tried) \(resultWord(event.result).lowercased())"
             if let sec = event.seconds { s += " in \(formatDuration(sec))" }
+            if event.automatic == true { s += " (while you were away)" }
             return s
         }
     }
@@ -116,8 +127,9 @@ struct HistoryRow: View {
             var text = parts.isEmpty ? "" : "Tested with " + parts.joined(separator: ", ")
             if let m = event.metrics { text += (text.isEmpty ? "" : "\n") + metricsLine(m, before: nil) }
             if let s = event.summary { text += (text.isEmpty ? "" : "\n") + s }
+            if event.modelReport == "missing" { text += (text.isEmpty ? "" : "\n") + "Its output didn't say which model it used." }
             return text.isEmpty ? nil : text
-        case .usageRecording:
+        case .usageRecording, .modelChosen:
             return nil
         default:
             return event.summary

@@ -9,6 +9,12 @@ let package = Package(
         .executableTarget(
             name: "LocalAIManager",
             path: "Sources/LocalAIManager"
+        ),
+        // `swift test` (with Xcode's toolchain). The tests use their own temporary folder, never the real files.
+        .testTarget(
+            name: "LocalAIManagerTests",
+            dependencies: ["LocalAIManager"],
+            path: "Tests/LocalAIManagerTests"
         )
     ]
 )
