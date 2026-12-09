@@ -5,6 +5,8 @@ import Foundation
 ///   history.jsonl  the log, one event per line, oldest first
 ///   test-output/   the full output of each test run
 ///   usage/         usage recording (see Usage.swift)
+///   watch.json     the model families you watch, and watch-state.json what's known and new in each
+///                  (see Families.swift)
 ///
 /// `LOCAL_AI_MANAGER_APPS` moves all of them next to another apps.json, as it does for the apps
 /// (the manager's tests use it so they never touch the real files).

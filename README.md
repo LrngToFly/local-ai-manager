@@ -56,10 +56,12 @@ The window has a sidebar: **Models**, **Families**, **Usage**, **History**, and 
   because its model or Ollama changed, the manager runs its check itself once the screen is locked or the Mac
   has been idle for 10 minutes, if memory pressure is normal and nothing else runs; each app at most once every
   6 hours, at background priority. You get a notification with the results.
-- **Notifications**: one per new model version, new model in a family you watch, or Ollama version (checked every 6 hours), when checks finish while the
-  window isn't in front (naming any that failed), and when an app records more than numbers.
+- **Notifications**: one per new model version, new model in a family you watch, or Ollama version (checked
+  every 6 hours), when checks finish while the window isn't in front (naming any that failed), and when an app
+  records more than numbers.
 - **Menu bar**: Ollama's version, the models and which are in memory, a running job with **Stop**, each app's
-  status (click to open its page), updates, Test Apps That Need It, and the two settings.
+  status (click to open its page), updates, how many models are new in your families (click to open
+  Families), Test Apps That Need It, and the two settings.
 
 While a check runs, the manager samples the Mac every 3 seconds (memory pressure, swap, the models in
 memory from `/api/ps`, GPU busy %) and logs the totals with the test, so a slowdown after an update can be
