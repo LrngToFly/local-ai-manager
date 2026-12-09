@@ -202,6 +202,46 @@ enum Families {
         state[family] = s
     }
 
+    // MARK: Is the page still understood?
+
+    /// Parts of the page that couldn't be read for any model, though the models themselves were found.
+    /// Each means ollama.com changed that part of its page: what depends on it isn't shown.
+    static func warnings(about library: [LibraryModel]) -> [String] {
+        var out: [String] = []
+        if !library.contains(where: { $0.updated != nil }) {
+            out.append("No dates could be read, so when ollama.com last changed each model isn't shown.")
+        }
+        if !sizesReadable(in: library) {
+            out.append("No sizes could be read, so sizes and “cloud only” aren't shown.")
+        }
+        if !library.contains(where: { !$0.summary.isEmpty }) {
+            out.append("No descriptions could be read.")
+        }
+        guard !out.isEmpty else { return [] }
+        return ["ollama.com's library page has partly changed."] + out
+    }
+
+    /// Whether the page's sizes were read at all. If not, no model can be told to be cloud only.
+    static func sizesReadable(in library: [LibraryModel]) -> Bool {
+        library.contains { !$0.sizes.isEmpty }
+    }
+
+    /// Models your families already knew that are missing from the library just read.
+    static func missingKnown(_ state: [String: FamilyState], families: [ModelFamily], library: [LibraryModel]) -> (missing: [String], known: Int) {
+        let names = Set(library.map(\.name))
+        let known = Set(families.flatMap { f in state[f.name].map { $0.known + Array($0.new.keys) } ?? [] })
+        return (known.subtracting(names).sorted(), known.count)
+    }
+
+    /// ollama.com almost never removes models. When most of those your families knew are gone at once,
+    /// the page's model names changed (and the "new" ones are the old ones renamed), so the read is refused.
+    static func renamedError(_ state: [String: FamilyState], families: [ModelFamily], library: [LibraryModel]) -> String? {
+        let (missing, known) = missingKnown(state, families: families, library: library)
+        guard missing.count >= 2, missing.count * 2 >= known else { return nil }
+        let list = missing.prefix(4).joined(separator: ", ") + (missing.count > 4 ? "…" : "")
+        return "\(missing.count) of the \(known) models your families knew are missing from ollama.com's library page (\(list)), so the page has probably changed how it names models. Nothing was marked new; the last list read is shown."
+    }
+
     // MARK: ollama.com
 
     /// Reads ollama.com's library page. Returns why when it can't, including when the page no longer

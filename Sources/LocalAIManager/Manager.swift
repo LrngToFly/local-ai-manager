@@ -60,6 +60,8 @@ final class Manager: ObservableObject {
     @Published private(set) var familyState: [String: FamilyState] = Families.loadState()
     @Published private(set) var library: [LibraryModel] = []
     @Published private(set) var libraryError: String?
+    /// Parts of ollama.com's page that couldn't be read, though its models were.
+    @Published private(set) var libraryWarnings: [String] = []
     @Published private(set) var libraryChecked: Date?
     /// Re-test apps whose model or Ollama changed, by itself, while you're away from the Mac.
     @Published var autoRetest = UserDefaults.standard.bool(forKey: "autoRetest") {
@@ -482,8 +484,13 @@ final class Manager: ObservableObject {
         case .failure(let e):
             libraryError = e.message
         case .success(let list):
+            if let why = Families.renamedError(familyState, families: families, library: list) {
+                libraryError = why
+                return
+            }
             library = list
             libraryError = nil
+            libraryWarnings = Families.warnings(about: list)
             libraryChecked = Date()
             var state = familyState
             _ = Families.update(&state, families: families, library: list)

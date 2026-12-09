@@ -218,6 +218,12 @@ anything. Ollama's newest version comes from Homebrew's formula API.
 Families come from ollama.com's library page (`ollama.com/library?sort=newest`, which lists the whole library),
 because ollama.com has no machine-readable list of its library (`ollama.com/api/tags` lists only its cloud
 models). Reading a web page can break when ollama.com redesigns it: if the page yields fewer than 50 models,
-the Families page says it couldn't be read and nothing is marked new or forgotten. Ollama's own record of an
+the Families page says it couldn't be read and nothing is marked new or forgotten. Two partial changes are
+caught too. If most of the models your families already knew are missing from the page at once, its model
+names have probably changed (ollama.com almost never removes models), so the read is refused rather than
+flagging every model as new; a burst of new models with the known ones still there is taken as a real
+launch. If the models are found but no dates, sizes or descriptions can be read, the page says which, and
+what depends on them (the "not updated in a year" flag, "cloud only") isn't shown. Either way the rest of the
+app is unaffected: the read is the last step of the update check, and it can't stop the others. Ollama's own record of an
 installed model names its architecture (`gemma4_unified`), not its lineage, and Hugging Face's lineage tags
 are too inconsistent to filter on, so a family is what your patterns say.

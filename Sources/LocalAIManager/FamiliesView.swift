@@ -17,6 +17,12 @@ struct FamiliesView: View {
                 }
                 if let err = manager.libraryError {
                     Label(err, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !manager.libraryWarnings.isEmpty {
+                    Label(manager.libraryWarnings.joined(separator: " "), systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 suggestions
                 if manager.families.isEmpty {
@@ -167,7 +173,9 @@ struct LibraryRow<Trailing: View>: View {
                     if let url = model.url { Link(model.name, destination: url).font(.body.weight(.medium)) }
                     else { Text(model.name).font(.body.weight(.medium)) }
                     if !installed.isEmpty { Badge(text: "installed: \(installed.joined(separator: ", "))", color: .green) }
-                    if model.cloudOnly { Badge(text: "cloud only", color: .secondary) }
+                    if model.cloudOnly && Families.sizesReadable(in: manager.library) {
+                        Badge(text: "cloud only", color: .secondary)
+                    }
                     if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
                 }
                 if !model.summary.isEmpty {

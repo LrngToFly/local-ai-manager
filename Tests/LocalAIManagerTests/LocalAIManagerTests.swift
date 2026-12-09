@@ -417,6 +417,39 @@ final class FamilyTests: XCTestCase {
         XCTAssertTrue(b.first?.cloud == true && b.first?.cloudOnly == false)
     }
 
+    func testWarnsAboutPartsOfThePageThatCantBeRead() {
+        let good = [LibraryModel(name: "a", summary: "A.", updated: Date(), sizes: ["4b"]),
+                    LibraryModel(name: "b", cloud: true)]
+        XCTAssertEqual(Families.warnings(about: good), [])
+        XCTAssertTrue(Families.sizesReadable(in: good))
+
+        let bare = [LibraryModel(name: "a", cloud: true), LibraryModel(name: "b")]
+        let w = Families.warnings(about: bare)
+        XCTAssertEqual(w.count, 4)
+        XCTAssertTrue(w[0].contains("partly changed"))
+        XCTAssertTrue(w.contains { $0.contains("dates") })
+        XCTAssertTrue(w.contains { $0.contains("sizes") })
+        XCTAssertFalse(Families.sizesReadable(in: bare))
+    }
+
+    func testRenamedModelsAreRefusedNotFlaggedAsNew() {
+        let family = ModelFamily(name: "Gemma", patterns: ["gemma*"])
+        let state = ["Gemma": FamilyState(patterns: ["gemma*"], known: ["gemma", "gemma2", "gemma3", "gemma4"],
+                                          new: ["gemma3n": Date()])]
+        let renamed = ["gemma-v1", "gemma-v2", "gemma-v3", "gemma-v4", "gemma-v3n"].map { LibraryModel(name: $0) }
+        let why = Families.renamedError(state, families: [family], library: renamed)
+        XCTAssertNotNil(why)
+        XCTAssertTrue(why!.contains("5 of the 5"))
+
+        // A real launch: new models arrive and the known ones are still there.
+        let launch = (["gemma", "gemma2", "gemma3", "gemma3n", "gemma4"] + (1...8).map { "gemma5-\($0)" }).map { LibraryModel(name: $0) }
+        XCTAssertNil(Families.renamedError(state, families: [family], library: launch))
+        // ollama.com retiring one old model is normal.
+        XCTAssertNil(Families.renamedError(state, families: [family], library: Array(launch.dropFirst())))
+        // Nothing known yet (a family just added): nothing to compare.
+        XCTAssertNil(Families.renamedError([:], families: [family], library: renamed))
+    }
+
     func testMembersNewestFirst() {
         let lib = [LibraryModel(name: "gemma2", updated: Date(timeIntervalSince1970: 1)),
                    LibraryModel(name: "gemma4", updated: Date(timeIntervalSince1970: 3)),
