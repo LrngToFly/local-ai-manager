@@ -78,6 +78,7 @@ struct AppDetailView: View {
                             Image(systemName: "folder")
                         }
                         .buttonStyle(.borderless).help("Show in Finder")
+                        .accessibilityLabel("Show in Finder")
                     }
                 }
                 if let check = app.check {
@@ -174,7 +175,7 @@ struct AppDetailView: View {
                         Spacer()
                         if e.outputFile != nil { Button("Output") { nav.showOutput(of: e, manager: manager) } }
                     }
-                    if let m = e.model { Text("With \(m)").font(.callout).foregroundStyle(.secondary) }
+                    if let m = e.testedModel { Text("With \(m)").font(.callout).foregroundStyle(.secondary) }
                     if let s = e.summary { Text(s).font(.callout).textSelection(.enabled) }
                     modelReportLine(e)
                     if let m = e.metrics {
@@ -265,7 +266,7 @@ struct AppDetailView: View {
 
     @ViewBuilder private var checkTimes: some View {
         let points = manager.checkTimes(of: app).map {
-            TimePoint(id: $0.id, at: $0.at, seconds: $0.seconds ?? 0, model: $0.model ?? "?")
+            TimePoint(id: $0.id, at: $0.at, seconds: $0.seconds ?? 0, model: $0.testedModel ?? "?")
         }
         if points.count >= 2 {
             section("How long its check took") {
@@ -345,7 +346,7 @@ struct AppDetailView: View {
                     HStack(spacing: 8) {
                         resultIcon(e.result)
                         Text(e.at.formatted(date: .abbreviated, time: .shortened)).monospacedDigit()
-                        Text(e.model ?? "").foregroundStyle(.secondary)
+                        Text(e.testedModel ?? "").foregroundStyle(.secondary)
                         if e.trial == true { Text("tried").font(.caption).foregroundStyle(.secondary) }
                         if e.automatic == true { Text("while away").font(.caption).foregroundStyle(.secondary) }
                         Text(resultWord(e.result).lowercased() + (e.seconds.map { " in \(formatDuration($0))" } ?? ""))

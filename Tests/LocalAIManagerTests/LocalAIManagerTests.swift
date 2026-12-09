@@ -196,6 +196,15 @@ final class CheckOutputTests: XCTestCase {
         XCTAssertEqual(Manager.holdingName(of: "llama3"), "llama3:latest-updating")
     }
 
+    func testOlderTestsWithoutAModelUseTheOneTheyLogged() {
+        var e = HistoryEvent(kind: .test, digests: ["gemma4:12b": "c7597fc90b86"])
+        XCTAssertEqual(e.testedModel, "gemma4:12b")
+        e.digests = ["a": "1", "b": "2"]
+        XCTAssertNil(e.testedModel)
+        e.model = "qwen3:8b"
+        XCTAssertEqual(e.testedModel, "qwen3:8b")
+    }
+
     func testCompareIgnoresNumbersAndMarksChanges() {
         let old = ["Check", "speed: 7.2 s", "case A ok", "done"]
         let new = ["Check", "speed: 9.8 s", "case B ok", "done"]

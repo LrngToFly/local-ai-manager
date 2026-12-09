@@ -257,6 +257,7 @@ struct ModelCard: View {
                 if let url = Ollama.pageURL(of: model.name) {
                     Link(destination: url) { Image(systemName: "arrow.up.right.square") }
                         .help("Its page on ollama.com")
+                        .accessibilityLabel("Open \(model.name) on ollama.com")
                 }
                 Spacer()
                 remoteBadge

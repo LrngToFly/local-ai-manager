@@ -64,7 +64,8 @@ struct OutputSheet: View {
             }
             .padding(12)
         }
-        .frame(minWidth: 820, idealWidth: 960, minHeight: 540, idealHeight: 680)
+        // Smaller than the window's own minimum (860 × 560), so the sheet always fits inside it.
+        .frame(minWidth: 600, idealWidth: 780, minHeight: 400, idealHeight: 520)
         .task {
             text = Self.read(request.path) ?? "The output file is gone: \(request.path)"
             earlier = request.earlierPath.flatMap(Self.read)

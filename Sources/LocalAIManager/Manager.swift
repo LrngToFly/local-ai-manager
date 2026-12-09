@@ -364,7 +364,7 @@ final class Manager: ObservableObject {
     }
 
     func previousTest(of app: RegisteredApp, before event: HistoryEvent) -> HistoryEvent? {
-        history.last { $0.kind == .test && $0.trial != true && $0.app == app.id && $0.at < event.at && ($0.model == nil || $0.model == event.model) &&
+        history.last { $0.kind == .test && $0.trial != true && $0.app == app.id && $0.at < event.at && $0.testedModel == event.testedModel &&
             ["passed", "warnings"].contains($0.result ?? "") }
     }
 
@@ -380,7 +380,7 @@ final class Manager: ObservableObject {
 
     /// The check that ran before this one for the same app and model, whose output can be compared.
     func earlierOutput(before event: HistoryEvent) -> HistoryEvent? {
-        history.last { $0.kind == .test && $0.app == event.app && $0.model == event.model && $0.at < event.at &&
+        history.last { $0.kind == .test && $0.app == event.app && $0.testedModel == event.testedModel && $0.at < event.at &&
             $0.outputFile.map { FileManager.default.fileExists(atPath: $0) } == true }
     }
 
@@ -602,7 +602,7 @@ final class Manager: ObservableObject {
         var results: [(RegisteredApp, HistoryEvent)] = []
         for (i, app) in list.enumerated() {
             if cancelRequested { break }
-            job?.detail = "Checking \(app.name) (\(i + 1) of \(list.count))"
+            job?.detail = list.count > 1 ? "\(app.name) (\(i + 1) of \(list.count))" : ""
             job?.output = ""
             job?.fraction = Double(i) / Double(max(list.count, 1))
             let model = trialModel ?? app.currentModel

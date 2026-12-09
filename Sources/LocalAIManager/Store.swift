@@ -224,6 +224,12 @@ struct HistoryEvent: Codable, Identifiable, Equatable {
     var reportedModel: String?
     /// For tests: started by the manager while you were away, not by you.
     var automatic: Bool?
+
+    /// The model a test ran with. Tests logged before the manager recorded it fall back to the one
+    /// model whose version they logged.
+    var testedModel: String? {
+        model ?? ((digests?.count == 1) ? digests?.keys.first : nil)
+    }
 }
 
 enum History {
