@@ -37,6 +37,10 @@ final class Manager: ObservableObject {
     /// Usage recording that's on, per app id, with the number of requests recorded so far.
     @Published private(set) var recordings: [String: (capture: Capture, count: Int)] = [:]
     @Published private(set) var usageSummaries: [UsageSummary] = []
+    /// Tokens per day from recordings still running, per app id (they join the summaries when recording ends).
+    @Published private(set) var liveDaily: [String: [DailyUsage]] = [:]
+    @Published private(set) var memoryPressure = MemoryPressure.Level.normal
+    @Published private(set) var swapUsed: Int64?
 
     private var runner: CheckRunner?
     private var cancelRequested = false
@@ -78,6 +82,8 @@ final class Manager: ObservableObject {
         registryError = error
         history = History.load()
         refreshUsage()
+        memoryPressure = MemoryPressure.level()
+        swapUsed = SystemStats.swapUsed()
         do {
             let version = try await Ollama.version()
             let tags = try await Ollama.tags()
@@ -148,16 +154,19 @@ final class Manager: ObservableObject {
     /// Ends recordings whose time is up (summarizing them), and counts what the others have recorded so far.
     private func refreshUsage() {
         var now: [String: (capture: Capture, count: Int)] = [:]
+        var live: [String: [DailyUsage]] = [:]
         for app in apps {
             let capture = Usage.capture(of: app.id)
             let hasLines = FileManager.default.fileExists(atPath: Usage.linesFile(app.id).path)
             if let capture, capture.until > Date() {
                 now[app.id] = (capture, Usage.lineCount(of: app.id))
+                live[app.id] = Usage.daily(Usage.lines(of: app.id))
             } else if capture != nil || hasLines {
                 finishRecording(app, capture: capture)
             }
         }
         recordings = now
+        liveDaily = live
         usageSummaries = Usage.summaries()
     }
 
@@ -187,6 +196,7 @@ final class Manager: ObservableObject {
             message = "Couldn't finish recording for \(app.name): \(error.localizedDescription)"
         }
         recordings[app.id] = nil
+        liveDaily[app.id] = nil
         usageSummaries = Usage.summaries()
     }
 
@@ -227,6 +237,20 @@ final class Manager: ObservableObject {
     }
 
     func loadedInfo(_ model: String) -> LoadedModel? { loaded.first { $0.name == model } }
+
+    /// Apps whose chosen model is this one (what an app is using now, not everything it lists).
+    func apps(usingNow model: String) -> [RegisteredApp] {
+        apps.filter { $0.currentModel == model }
+    }
+
+    /// Models that Ollama holds twice: a backup tag loaded next to the model it was copied from.
+    var duplicateLoaded: [(String, String)] {
+        var out: [(String, String)] = []
+        for a in loaded {
+            for b in loaded where a.name < b.name && !a.digest.isEmpty && a.digest == b.digest { out.append((a.name, b.name)) }
+        }
+        return out
+    }
 
     /// When the log first saw the model's current version.
     func installedSince(_ model: InstalledModel) -> Date? {
@@ -425,12 +449,15 @@ final class Manager: ObservableObject {
             let r = CheckRunner()
             runner = r
             runningAppId = app.id
+            let sampler = MetricsSampler()
+            sampler.start()
             let outcome = await r.run(command, in: app.folderURL, outputFile: file,
                                       environment: model.map { ["LOCAL_AI_MODEL": $0] } ?? [:]) { text in
                 Task { @MainActor in self.job?.output = text }
             }
             runner = nil
             runningAppId = nil
+            event.metrics = await sampler.stop()
 
             event.seconds = outcome.seconds
             event.outputFile = file.path

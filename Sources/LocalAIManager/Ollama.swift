@@ -16,6 +16,7 @@ struct LoadedModel: Equatable {
     var name: String
     var expiresAt: Date?
     var sizeInMemory: Int64
+    var digest: String = ""
 }
 
 /// What ollama.com says about an installed model.
@@ -100,7 +101,8 @@ enum Ollama {
         return list.compactMap { m in
             guard let name = m["name"] as? String else { return nil }
             return LoadedModel(name: name, expiresAt: parseDate(m["expires_at"] as? String),
-                               sizeInMemory: (m["size"] as? NSNumber)?.int64Value ?? 0)
+                               sizeInMemory: (m["size"] as? NSNumber)?.int64Value ?? 0,
+                               digest: String((m["digest"] as? String ?? "").replacingOccurrences(of: "sha256:", with: "").prefix(12)))
         }
     }
 

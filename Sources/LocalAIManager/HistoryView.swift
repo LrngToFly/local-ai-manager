@@ -114,6 +114,7 @@ struct HistoryRow: View {
             }
             if let o = event.ollama { parts.append("Ollama \(o)") }
             var text = parts.isEmpty ? "" : "Tested with " + parts.joined(separator: ", ")
+            if let m = event.metrics { text += (text.isEmpty ? "" : "\n") + metricsLine(m, before: nil) }
             if let s = event.summary { text += (text.isEmpty ? "" : "\n") + s }
             return text.isEmpty ? nil : text
         case .usageRecording:

@@ -23,6 +23,14 @@ struct UsageLine: Codable {
     var tokensPerSecond: Double?
 }
 
+/// One day's totals for an app and model: numbers only, kept with the summary so it can be charted.
+struct DailyUsage: Codable, Equatable {
+    var day: String
+    var requests: Int
+    var promptTokens: Int
+    var outputTokens: Int
+}
+
 struct UsageSummary: Codable, Identifiable, Equatable {
     var id = UUID()
     var app: String
@@ -45,6 +53,8 @@ struct UsageSummary: Codable, Identifiable, Equatable {
     var coldLoads: Int
     var loadSecondsMedian: Double?
     var finishedAt = Date()
+    /// Tokens per day while recording was on. Nil in summaries kept before this was added.
+    var daily: [DailyUsage]?
 
     /// How full the context got at most: the largest input over the context size.
     var largestShareOfContext: Double? {
@@ -149,7 +159,17 @@ enum Usage {
             secondsMedian: percentile(l.compactMap(\.seconds).sorted(), 0.5),
             tokensPerSecondMedian: percentile(l.compactMap(\.tokensPerSecond).sorted(), 0.5),
             coldLoads: cold.count,
-            loadSecondsMedian: percentile(cold.compactMap(\.loadSeconds).sorted(), 0.5))
+            loadSecondsMedian: percentile(cold.compactMap(\.loadSeconds).sorted(), 0.5),
+            daily: daily(l))
+    }
+
+    /// Requests and tokens per day, oldest first.
+    static func daily(_ l: [UsageLine]) -> [DailyUsage] {
+        Dictionary(grouping: l, by: \.day).map { day, lines in
+            DailyUsage(day: day, requests: lines.count,
+                       promptTokens: lines.reduce(0) { $0 + $1.promptTokens },
+                       outputTokens: lines.reduce(0) { $0 + $1.outputTokens })
+        }.sorted { $0.day < $1.day }
     }
 
     static func percentile<T>(_ sorted: [T], _ p: Double) -> T? {

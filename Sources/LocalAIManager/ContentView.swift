@@ -21,14 +21,19 @@ struct ContentView: View {
             }
             Picker("", selection: $tab) {
                 Text("Models and Apps").tag(0)
+                Text("Usage").tag(2)
                 Text("History").tag(1)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 280)
+            .frame(width: 380)
             .padding(.vertical, 10)
             Divider()
-            if tab == 0 { OverviewView() } else { HistoryView() }
+            switch tab {
+            case 0: OverviewView()
+            case 2: UsageView()
+            default: HistoryView()
+            }
         }
     }
 }
@@ -129,6 +134,7 @@ struct OverviewView: View {
                     Text(manager.reachable ? "No models are installed." : "Start Ollama to see its models: brew services start ollama")
                         .foregroundStyle(.secondary)
                 }
+                if manager.reachable { MemoryCard() }
                 ForEach(manager.mainModels) { ModelCard(model: $0) }
                 ForEach(manager.appsWithMissingModels, id: \.0.id) { app, missing in
                     Label("\(app.name) uses \(missing.joined(separator: ", ")), which isn't installed.",
@@ -467,6 +473,8 @@ struct AppRow: View {
                 Text("\(resultWord(e.result)) \(e.at.formatted(date: .abbreviated, time: .shortened))\(durationText(e))")
                     .foregroundStyle(stale == nil ? .primary : .secondary)
                 if let s = e.summary { Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                if let m = e.metrics { Text(metricsLine(m, before: manager.previousTest(of: app, before: e)?.metrics))
+                    .font(.caption).foregroundStyle(.secondary) }
                 if let stale { Text("Needs a new test: \(stale).").font(.caption).foregroundStyle(.orange) }
             }
         }
@@ -482,6 +490,20 @@ struct AppRow: View {
         }
         return text
     }
+}
+
+/// "During the check: …" for a test's metrics, with a note when memory use differs from the last check.
+func metricsLine(_ m: CheckMetrics, before: CheckMetrics?) -> String {
+    var parts = ["memory pressure \(m.peakPressure)"]
+    if let b = m.peakModelBytes { parts.append("\(bytes(b)) of models in memory") }
+    if let g = m.gpuAverage, let p = m.gpuPeak { parts.append(String(format: "GPU %.0f%% busy on average, peak %.0f%%", g, p)) }
+    if let s = m.swapGrowthBytes, s > 100 * 1024 * 1024 { parts.append("swap grew by \(bytes(s))") }
+    var text = "During the check: " + parts.joined(separator: ", ") + "."
+    if let now = m.peakModelBytes, let was = before?.peakModelBytes, was > 0,
+       abs(Double(now - was)) / Double(was) > 0.1 {
+        text += " Models took \(bytes(now)) of memory, was \(bytes(was)) last time."
+    }
+    return text
 }
 
 struct RegistryFooter: View {

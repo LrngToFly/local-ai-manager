@@ -107,6 +107,8 @@ struct HistoryEvent: Codable, Identifiable, Equatable {
     var outputFile: String?
     /// A test of a model the app doesn't use yet. Doesn't count as the app's test status.
     var trial: Bool?
+    /// For tests: what the Mac was doing while the check ran.
+    var metrics: CheckMetrics?
 }
 
 enum History {
