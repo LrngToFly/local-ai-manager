@@ -2,7 +2,8 @@
 
 A small Mac app (window and menu bar icon) for the local AI models on this Mac and the apps that use them.
 
-The window has a sidebar: **Models**, **Families**, **Usage**, **History**, and a page for each registered app.
+The window has a sidebar: **Models**, **Families**, **Usage**, **History**, and a page for each registered app
+([screenshots](#screenshots)).
 
 - **Models**: at the top, **Memory** (below). Then each installed model, whether it's in memory, whether
   ollama.com has a newer version (with a link to its page), and every registered app that uses it with its last
@@ -76,6 +77,46 @@ Nothing changes without you confirming it, except re-testing while you're away i
 never sends prompts itself, so it never loads a model or changes how long Ollama keeps one in memory; the
 apps' own checks do that and leave memory as they found it.
 
+## Screenshots
+
+These use made-up apps and history with real models from ollama.com (the Families page shows ollama.com's
+real library). The mock apps:
+
+- **Recipe Box** (`gemma4:12b`, and `gemma4:e4b` for quick suggestions): tags recipes and suggests
+  substitutions. Passed its last check, has tried `qwen3.5:9b` and `granite4.2:8b`, and is recording usage.
+- **Photo Captioner** (`gemma4:e4b`, runs in the background): writes alt text while the Mac is idle. Was
+  re-tested by itself after an Ollama update.
+- **Meeting Notes** (default `qwen3.5:9b`, switched to `gemma4:12b` in the manager): needs a new test
+  because Ollama was updated since its last one.
+- **Journal Search** (`embeddinggemma-2:440m` and `gemma4:12b`, runs in the background): lives on an external
+  drive that isn't connected, so its page says the folder wasn't found.
+
+**Models**: Memory at the top, then each model with its update status and the apps that use it.
+
+![The Models page](docs/screenshots/models.png)
+
+**Families**: Gemma and Qwen are watched. `medgemma2` is new on ollama.com, and `granite4.2:8b` gets a
+suggested family.
+
+![The Families page](docs/screenshots/families.png)
+
+**Usage**: two finished recordings and one still running.
+
+![The Usage page](docs/screenshots/usage.png)
+
+**History**: model and Ollama versions, tests, model switches and recordings, by day.
+
+![The History page](docs/screenshots/history.png)
+
+**An app's page**: Recipe Box, from its last check down to its recent checks.
+
+![Recipe Box's page](docs/screenshots/app.png)
+
+To take them again, run `scripts/screenshots/mock.py` (its first lines say how). It writes the mock files to
+a folder of your choosing and serves a stand-in for Ollama's read-only API on another port, so neither your
+files nor your Ollama server are touched; `LOCAL_AI_MANAGER_OLLAMA` points the manager at the stand-in.
+`scripts/screenshots/stitch.swift` joins two captures of a page that's taller than the window.
+
 ## Build and run
 
 ```bash
@@ -87,6 +128,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test   # the test
 The tests set `LOCAL_AI_MANAGER_APPS` to a temporary folder, so they never touch your real files. The manager
 reads that variable the same way the apps do: point it at another `apps.json` and the log, check output and
 usage files move next to it (handy for trying a build on a copy of your data).
+`LOCAL_AI_MANAGER_OLLAMA` (for example `http://127.0.0.1:11535`) points the manager, and only the manager,
+at another server instead of Ollama at `127.0.0.1:11434`; the screenshots use it.
 
 ## Files
 

@@ -44,7 +44,14 @@ enum OllamaError: LocalizedError {
 /// or changes how long one stays in memory. Pulls, copies and deletes happen only when the user
 /// confirms them in the app.
 enum Ollama {
-    static let base = URL(string: "http://127.0.0.1:11434")!
+    /// `LOCAL_AI_MANAGER_OLLAMA` points the manager alone at a stand-in server (scripts/screenshots uses it to
+    /// show mock models). It's the manager's own setting: Ollama and the apps never read it.
+    static let base: URL = {
+        if let custom = ProcessInfo.processInfo.environment["LOCAL_AI_MANAGER_OLLAMA"], let url = URL(string: custom) {
+            return url
+        }
+        return URL(string: "http://127.0.0.1:11434")!
+    }()
 
     /// Long timeouts: a pull can pause between progress lines while Ollama verifies a large file.
     private static let session: URLSession = {
