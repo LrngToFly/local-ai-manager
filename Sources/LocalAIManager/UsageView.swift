@@ -97,6 +97,13 @@ struct UsageView: View {
         }
     }
 
+    /// Days between labels on the day axis, so a month of recordings doesn't run its labels together.
+    private var labelEvery: Int {
+        guard let first = dayPoints.first?.day, let last = dayPoints.last?.day else { return 1 }
+        let span = (Calendar.current.dateComponents([.day], from: first, to: last).day ?? 0) + 1
+        return span <= 14 ? 1 : span <= 28 ? 2 : 7
+    }
+
     private var tokensPerDay: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Tokens per day").font(.headline)
@@ -107,7 +114,7 @@ struct UsageView: View {
             }
             .chartYAxis { AxisMarks(position: .leading) }
             .chartXAxis {
-                AxisMarks(values: .stride(by: .day)) { _ in
+                AxisMarks(values: .stride(by: .day, count: labelEvery)) { _ in
                     AxisGridLine()
                     AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true)
                 }
